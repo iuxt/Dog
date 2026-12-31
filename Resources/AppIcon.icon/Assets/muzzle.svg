@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="cream" x1=".50" y1="0" x2=".5" y2="1">
+      <stop stop-color="#FFF8EC"/><stop offset="1" stop-color="#E8D7C7"/>
+    </linearGradient>
+    <linearGradient id="tan" x1=".5" y1="0" x2=".5" y2="1">
+      <stop stop-color="#F5BC80"/><stop offset="1" stop-color="#DA8756"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#tan)" d="M19 626C26 601 30 585 42 551C160 539 228 650 348 682H676C796 650 864 539 982 551C994 585 998 601 1005 626L1024 966H0Z"/>
+  <path fill="url(#cream)" d="M512 591C406 591 407 691 303 671C196 651 106 575 25 610Q-15 633 -24 710V1080H1048V710Q1039 633 999 610C918 575 828 651 721 671C617 691 618 591 512 591Z"/>
+</svg>

@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="biscuits" x1=".5" y1="0" x2=".5" y2="1">
+      <stop stop-color="#FFDA9E"/><stop offset="1" stop-color="#E7A066"/>
+    </linearGradient>
+  </defs>
+  <g fill="url(#biscuits)">
+    <ellipse cx="365" cy="475" rx="44" ry="30" transform="rotate(-15 365 475)"/>
+    <ellipse cx="659" cy="475" rx="44" ry="30" transform="rotate(15 659 475)"/>
+  </g>
+</svg>

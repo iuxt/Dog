@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <radialGradient id="coal" cx=".46" cy=".03" r=".78">
+      <stop stop-color="#656675"/><stop offset=".5" stop-color="#515261"/><stop offset="1" stop-color="#30313E"/>
+    </radialGradient>
+  </defs>
+  <path fill="url(#coal)" d="M512 260C769 260 941 396 999 603C1021 682 1053 702 1100 796V1100H-76V796C-29 702 3 682 25 603C83 396 255 260 512 260Z"/>
+</svg>

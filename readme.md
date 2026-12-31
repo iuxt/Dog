@@ -1,0 +1,216 @@
+# Dog
+
+Dog 是一套 macOS 快捷键，参考了 [capslock-yes](https://github.com/lianginx/capslock-yes)。[Karabiner-Elements](https://karabiner-elements.pqrs.org/) 处理组合键，直接完成光标移动、行首行尾跳转和换行。8 个窗口动作和 2 个亮度动作通过 [`send_user_command`](https://karabiner-elements.pqrs.org/docs/json/complex-modifications-manipulator-definition/to/send-user-command/) 发送给当前用户的常驻 Swift 进程。每次按键都复用同一进程、平铺选择器和亮度浮层。Dog 不监听键盘。
+
+## 安装与更新
+
+1. 安装支持 `send_user_command` 的 Karabiner-Elements 16 或更新版本。先打开一次，按提示启用后台服务、虚拟键盘驱动和辅助功能。首次使用 Swift 编译器可用 `xcode-select --install` 安装命令行工具。
+2. 确认钥匙串里有可用的 **Apple Development** 证书和对应私钥。只有一个有效身份时，脚本会自动选用。若有多个，请先按下方[代码签名](#代码签名)说明指定证书。在仓库根目录执行以下命令。
+
+```bash
+./update.sh
+~/.local/bin/dog status
+```
+
+3. 在系统设置中允许 **Dog** 控制窗口。macOS 27.3 起的入口是「隐私与安全 → 系统与 App 保护覆盖」。macOS 27.0–27.2 中叫「设备控制和数据访问」，旧版系统中叫「辅助功能」。也可执行以下命令直接打开权限页。
+
+```bash
+open 'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility'
+```
+
+若列表中没有该应用，点「+」，按 ⇧⌘G 输入 `~/Applications/Dog.app`，回车选中应用后点「添加」。请核对系统提示的[授权范围](https://support.apple.com/zh-cn/guide/mac-help/mchl211c911f/27/mac/27)。完整授权允许程序控制整台 Mac 和所有 App。当前版本在操作窗口前会检查全局权限，按 App 授权时可能无法通过检查。再次运行 `~/.local/bin/dog status` 查看 `accessibility` 是否为 `true`。通过终端直接运行窗口命令还需要终端的相应权限。
+
+**每次成功更新都会重新打开 Dog**，即使程序和配置都没有变化。脚本按需编译，每次编译后自动签名并验签，确认成功才退出旧应用。使用 `./update.sh --force` 可强制重新编译和签名。
+
+脚本将应用安装到 `~/Applications/Dog.app`，并在 `~/.local/bin/dog` 创建指向应用内程序的符号链接。命令行和后台服务共用同一份程序。要自定义命令目录，可用 `DOG_BIN_DIR="$HOME/bin" ./update.sh`，后续更新时也需指定同一目录。如果命令位置已有同名普通文件，脚本会先将它备份到 `~/Library/Application Support/Dog/Backups/`。
+
+服务响应检查成功后，脚本才同步当前 Karabiner profile 和规则资源。同步时会保留其他规则的优先级、已有的禁用状态和注释。配置有变化时，原文件备份至 `~/.config/karabiner/karabiner.json.dog.backup`。
+
+**请通过脚本安装规则。** 仓库中的 JSON 是模板。同步时会写入本机专用的 Unix 数据报套接字绝对路径。直接导入原始 JSON 会使用 Karabiner 默认地址，无法连接此服务。默认地址为 `~/Library/Application Support/Dog/run/commands.sock`，父目录只有当前用户可访问。需要自定义时，在每次更新时用 `DOG_SOCKET` 指定独立私有目录下的绝对路径，最长 103 个 UTF-8 字节。脚本会把地址写入应用包和快捷键规则，双击启动、登录自启和命令行查询均可直接使用。
+
+### 启动与退出
+
+双击 `~/Applications/Dog.app` 即可在后台运行。应用没有主窗口或 Dock 图标，重复打开会复用已运行的实例。也可以在终端执行以下命令。
+
+```bash
+open -g "$HOME/Applications/Dog.app"
+~/.local/bin/dog status
+```
+
+在 macOS 13 及以上系统，App 首次启动时通过 [SMAppService.mainApp](https://developer.apple.com/documentation/servicemanagement/smappservice/mainapp) 注册登录项。可在「系统设置 → 通用 → 登录项 → 登录时打开」中管理 **Dog**。手动移除登录项后，后续更新仍会打开应用，但会保留关闭自启的选择。
+
+如需临时停止，点击菜单栏的黑柴图标，选择「退出 Dog」。退出或崩溃后，应用不会立即自动重启。双击应用可重新启动。调试时可在退出应用后运行 `~/.local/bin/dog serve`，按 Ctrl+C 停止。命令行调试不会显示菜单栏图标或注册登录项。
+
+### 代码签名
+
+首次更新时，脚本将所选证书的 SHA-1 指纹保存在本机的 `~/Library/Application Support/Dog/signing-identity`。私钥留在钥匙串中。之后直接运行 `./update.sh` 即可复用该证书，程序的签名标识符固定为 `iuxt.dog`。
+
+如果有多个有效身份，或需要更换证书，先列出钥匙串中的身份，再将下方示例中的占位文字替换成所选 Apple Development 证书的 40 位指纹。也可以使用完整证书名称。
+
+```bash
+security find-identity -v -p codesigning
+MACOS_SIGN_IDENTITY="<40 位 SHA-1 指纹>" ./update.sh
+```
+
+已安装的程序使用临时签名或签名与所选证书不匹配时，脚本会从源码重新编译。找不到指定证书、有多个匹配项、签名失败或新程序验签失败时，脚本会在替换程序和重启服务前退出。
+
+固定安装路径、证书和签名标识符有助于 macOS 在更新后识别同一程序并保留窗口控制权限。首次从临时签名切换到开发者签名、更换证书或移动程序后，可能需要重新授权。有关程序身份的判断方式，参见 [Apple 的代码签名说明](https://developer.apple.com/documentation/technotes/tn3127-inside-code-signing-requirements/)。
+
+### 换一台 Mac 构建
+
+复制项目源码到新 Mac 即可，不需要复制原电脑的私钥或 `signing-identity` 文件。安装 Xcode 或命令行工具，启动一次 Karabiner-Elements，确保新机钥匙串有有效的 Apple Development 签名身份。缺少证书时，可在 [Xcode 的账户设置](https://developer.apple.com/documentation/xcode/sharing-your-teams-signing-certificates)中选中团队，打开「Manage Certificates」，点「+」创建 Apple Development 证书。
+
+在项目根目录运行 `./update.sh` 即可在新机上编译、签名并安装。若迁移助理带来了旧证书指纹，或新机有多个证书，用上面的 `MACOS_SIGN_IDENTITY` 选择新机证书。首次在新机使用窗口快捷键时，请在该机确认窗口控制权限。
+
+### 服务检查
+
+```bash
+codesign --verify --strict --verbose=2 "$HOME/Applications/Dog.app"
+~/.local/bin/dog status
+tail -n 20 ~/Library/Logs/Dog/service.log
+```
+
+`status` 会显示进程 ID、登录项状态、窗口控制权限和本次启动后收到的命令数。`login` 为 `enabled` 表示已开启自启，`requiresApproval` 表示需要在系统设置中确认。计数增加表示命令到达，动作可能因窗口忙、焦点变化或未连接外接显示器而跳过。应用未运行期间的按键不会补发。
+
+## 窗口平铺
+
+按 `CapsLock + G` 可以从当前显示器的所有可平铺窗口里选 1 到 4 个。点击窗口或按左侧数字键（1–9）勾选，再按一次取消勾选。也可以用 `↑` / `↓` 移动，按空格勾选。右侧圆圈里的数字表示平铺顺序。
+
+按回车或点「平铺」立即排列选中的窗口，未选中的窗口保持原位。按 `Esc` 取消。平铺后再按一次 `CapsLock + G` 恢复原来的位置和尺寸。
+
+| 窗口数 | 布局 |
+| --- | --- |
+| 1 | 铺满可用区域 |
+| 2 | 左右各一半 |
+| 3 | 第一个窗口占左侧 60%，其余两个在右侧上下平分 |
+| 4 | 排成 2 × 2，第一个窗口在左上 |
+
+只恢复仍在平铺位置的窗口。手动移动或缩放过的窗口保留你调整后的位置和尺寸。如果所有窗口都已手动调整，再按 `CapsLock + G` 会直接打开选择器。
+切换虚拟桌面后，原桌面上暂时不可见的窗口会保留恢复记录。工作区变化时，恢复的位置和尺寸会限制在新的工作区内。
+没有窗口焦点时（例如点击桌面后），会平铺或恢复鼠标所在显示器上的窗口。
+平铺会略过最小化、隐藏、全屏和不可调整的窗口，并避开菜单栏与 Dock。
+窗口尺寸受限时会先调整分割线或尝试其他布局，再减少参与窗口的数量，优先保留第一个窗口。
+退出布局的窗口会回到原位。支持的最大尺寸小于分区时，窗口可以在分区内保留留白。
+自动平铺时先尝试前四个窗口，也可用第五个窗口替补。手动选择时只使用勾选的窗口。被遮挡的平铺窗口会尝试提到前面。
+窗口列表只查询当前屏幕。应用长时间无响应时，其窗口可能暂时不在列表中，待应用恢复后可以重新选择。
+服务还在处理窗口操作时，会忽略重复按键。没有可平铺窗口或恢复失败时会显示提示。
+
+## 快捷键
+
+使用 `CapsLock + Esc` 切换大写锁定。单独按下或长按 CapsLock 不会切换大写锁定。
+修改规则后运行 `./update.sh` 使其生效。
+
+同一次按住 CapsLock 期间，使用过方向、行首行尾或窗口快捷键后，
+再按 Esc 会正常发送 Esc，不切换大写。需要切换时，先松开 CapsLock 和 Esc，
+再重新按住 CapsLock 并按 Esc。每轮按住 CapsLock 最多切换一次。
+切换请求的时间记录在 `~/Library/Logs/Dog/caps-lock-toggle.log`，不记录输入内容。
+若异常发生时没有对应记录，需继续排查系统或其他程序设置大写状态的路径。
+
+| 快捷键 | 功能 |
+| --- | --- |
+| CapsLock + Esc | 切换大写锁定 |
+| CapsLock + h / j / k / l | 左 / 下 / 上 / 右 |
+| CapsLock + u / i | 行首 / 行尾（Mac 风格） |
+| CapsLock + o | 在下方新起一行 |
+| CapsLock + F1 / F2 | 外接显示器硬件亮度降低 / 提高 5 个百分点（Apple Silicon、DDC/CI） |
+| CapsLock + f | 切换当前窗口的原生全屏状态 |
+| CapsLock + r | 将当前窗口居中，并在屏幕 80% 和 50% 两档大小之间切换 |
+| CapsLock + G | 选择当前显示器上的窗口，按回车平铺，再按一次快捷键恢复 |
+| CapsLock + n | 把当前窗口移动到下一个屏幕 |
+| CapsLock + p | 把当前窗口移动到上一个屏幕 |
+| CapsLock + 1 / 2 / 3 | 把当前窗口移动到第 1 / 2 / 3 个屏幕 |
+
+## 外接显示器亮度
+
+运行 `./update.sh` 后，`CapsLock + F1` 降低亮度，`CapsLock + F2` 提高亮度。
+该组合键会在 Karabiner 的功能键转换前处理，通常无需额外按 Fn；未按 CapsLock 时，
+F1/F2 保持原有行为。若外接键盘在固件层将 F1/F2 转为多媒体键，可能需要按 Fn
+或切换键盘的功能键模式。
+每次调整显示器亮度范围的 5%（四舍五入，至少一个硬件单位），到达边界后停止。
+按键后先在目标显示器底部中央更新目标亮度百分比和进度条，显示“调节中”。
+连续点按只修改预览；最后一次按键后 1 秒没有新输入，再合并提交最终目标亮度，
+显示器实际亮度此时才改变。每轮开始会读取一次硬件亮度校准预览，提交后再读回确认；
+首次使用或缓存超过 60 秒时，会先显示“…”直到初次读取完成。
+写入期间的新按键仍会立即更新预览，并在下一次停止输入后提交，不被旧结果覆盖。
+读写失败时浮层显示“失败”，能读回时显示实际亮度，不能读回时显示“…”；错误同时写入日志。
+最后一次调节完成约 1.3 秒后浮层隐藏，常驻服务会在下次调节时复用它。
+浮层不抢焦点，也不阻挡鼠标操作。
+这是 DDC/CI 硬件亮度调节，需要显示器开启 DDC/CI，且当前连接支持该协议。
+只接一个外接屏时直接控制它；多个外接屏时控制鼠标所在外接屏，鼠标位于内置屏时不执行。
+不需要运行第三方显示器管理软件，也不需要额外的辅助功能权限。
+
+常驻进程仅在收到调节命令时启动显示器读写任务。
+登录、唤醒或重连显示器时不会自动改写亮度。
+
+当前实现支持 Apple Silicon，通过私有 IOKit/CoreDisplay 接口工作；系统升级和不同
+显示器/转接器可能影响兼容性。已实测 M1 Pro 的机身 HDMI 连接 F27G10U，支持亮度读写。
+包含 MCDP29xx HDMI 桥接芯片的特殊寻址处理，不能据此保证所有 HDMI 显示器均可用。
+暂不支持 Intel Mac，不提供软件遮罩降亮度。
+
+```bash
+# 查看外接屏 ID（ID 可能随重新连接变化）
+~/.local/bin/dog brightness list
+# 读取当前亮度，或调高/调低
+~/.local/bin/dog brightness get
+~/.local/bin/dog brightness up
+~/.local/bin/dog brightness down
+# 可在命令末尾指定 list 输出的显示器 ID
+~/.local/bin/dog brightness get 3
+```
+
+快捷键先将输入写入每个屏幕独立的目标状态，由后台任务合并调节，硬件读写串行进行。
+等待硬件锁超过 3 秒的操作报错退出。支持反复点按；目前不提供按住 F1/F2 自动连调。
+快捷键错误见 `~/Library/Logs/Dog/service.log`，命令行 `--background` 的亮度日志见同目录下的 `brightness.log`。
+若读取失败，检查显示器的 DDC/CI 设置、HDR/预设模式和连接方式。
+代码来源及 MIT 许可见 [第三方声明](THIRD_PARTY_NOTICES.md)。
+
+## 窗口命令
+
+Swift 程序也支持直接调用。窗口操作期间会忽略新的窗口命令，避免积压后误操作其他窗口。亮度调节独立处理。命令行用 `--background` 时，子进程日志位于 `~/Library/Logs/Dog/window.log`。
+
+```bash
+~/.local/bin/dog window next
+~/.local/bin/dog window prev
+~/.local/bin/dog window 1
+~/.local/bin/dog window fullscreen
+~/.local/bin/dog window resize
+~/.local/bin/dog window tile
+~/.local/bin/dog window tile-select
+~/.local/bin/dog window --help
+```
+
+### 跨屏行为
+
+跨屏操作由 [Swift 窗口模块](src/move-window-display.swift) 实现。
+
+- 跨屏时保持窗口原尺寸；只有目标屏幕放不下时才会等比缩小，不会主动放大小窗口；
+- 尽量保持窗口在屏幕中的相对位置，并自动校正到菜单栏和 Dock 之外的可视区域；
+- 已铺满当前屏幕可用区域的窗口，跨屏后会尝试重新铺满目标屏幕；如果应用限制尺寸而无法铺满，只要窗口中心已进入目标屏幕，就保留实际大小，不会移回原屏幕；
+- 最大化按窗口几何尺寸识别。应用自身仅放大到内容大小、没有铺满屏幕的 Zoom 窗口，按普通窗口处理；
+- 只会使用屏幕的可视区域，不会压到菜单栏和 Dock；
+- 遇到原生全屏窗口时，会自动退出全屏、移动到目标显示器，然后在目标显示器恢复全屏。如果应用或 macOS 拒绝切换，会响一声提示音。
+- 常驻服务在收到命令时记录前台应用，超过 250 毫秒仍无法定位目标就跳过。缩放、全屏和跨屏操作开始前会核对进程 ID 与窗口 ID，焦点已变化则忽略。操作中始终绑定同一窗口。
+
+## 应用图标
+
+菜单栏使用独立的 [单色黑柴 SVG](Resources/DogMenuTemplate.svg)，画布为 20 × 20 点。AppKit 按模板图像绘制，颜色随菜单栏背景自动调整。
+
+黑柴图标的源文件是 [AppIcon.icon](Resources/AppIcon.icon)，可用 Icon Composer 打开。[五个 SVG 图层](Resources/AppIcon.icon/Assets) 共用 1024 × 1024 画布，圆角由 macOS 裁切。修改图形时编辑 SVG，调整图层顺序和外观时使用 Icon Composer。
+
+`./update.sh` 使用 Xcode 26 或更新版本的 `actool` 编译图标。只有命令行工具或使用旧版 Xcode 时，脚本会打包 [AppIcon.icns](Resources/AppIcon.icns)。修改源文件后，在仓库根目录用完整的 Xcode 同步这份备用图标。
+
+```bash
+(
+    set -e
+    output="$(mktemp -d)"
+    trap 'rm -rf "$output"' EXIT
+    xcrun actool Resources/AppIcon.icon --compile "$output" --platform macosx \
+        --target-device mac --minimum-deployment-target 13.0 --app-icon AppIcon \
+        --standalone-icon-behavior all --output-partial-info-plist "$output/icon.plist"
+    cp "$output/AppIcon.icns" Resources/AppIcon.icns
+)
+```
+
+## 回归检查
+
+在仓库根目录运行 `python3 tests/test_macos.py` 检查合并编译、窗口操作、亮度防抖与互斥、签名与验签失败处理、重复安装、规则同步和服务通信。安装测试会模拟钥匙串查询、签名工具和应用的退出与启动。测试使用临时目录、模拟显示器和独立的测试接收器，不修改现用配置，也不移动窗口或调节显示器亮度。

@@ -1,0 +1,97 @@
+{
+  "fill-specializations": [
+    {
+      "value": {
+        "solid": "srgb:0.979,0.964,0.949,1.000"
+      }
+    },
+    {
+      "appearance": "dark",
+      "value": {
+        "solid": "srgb:0.115,0.125,0.157,1.000"
+      }
+    }
+  ],
+  "groups": [
+    {
+      "name": "Expression",
+      "layers": [
+        {
+          "image-name": "face.svg",
+          "name": "Eyes, nose and smile",
+          "glass": false,
+          "fill-specializations": [
+            {
+              "appearance": "tinted",
+              "value": {
+                "solid": "srgb:0.02,0.02,0.02,1.000"
+              }
+            }
+          ]
+        },
+        {
+          "image-name": "muzzle.svg",
+          "name": "Muzzle",
+          "glass": false
+        },
+        {
+          "image-name": "brows.svg",
+          "name": "Eyebrows",
+          "glass": false,
+          "fill-specializations": [
+            {
+              "appearance": "tinted",
+              "value": {
+                "solid": "srgb:0.87,0.87,0.87,1.000"
+              }
+            }
+          ]
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.085
+      },
+      "translucency": {
+        "enabled": false,
+        "value": 0
+      }
+    },
+    {
+      "name": "Black Shiba",
+      "layers": [
+        {
+          "image-name": "coat.svg",
+          "name": "Charcoal",
+          "glass": false,
+          "fill-specializations": [
+            {
+              "appearance": "tinted",
+              "value": {
+                "solid": "srgb:0.47,0.47,0.47,1.000"
+              }
+            }
+          ]
+        },
+        {
+          "image-name": "ears.svg",
+          "name": "Upright ears",
+          "glass": false
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.12
+      },
+      "translucency": {
+        "enabled": false,
+        "value": 0
+      }
+    }
+  ],
+  "supported-platforms": {
+    "squares": [
+      "macOS"
+    ]
+  }
+}
