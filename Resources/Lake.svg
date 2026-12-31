@@ -1,0 +1,161 @@
+<svg xmlns:xlink="http://www.w3.org/1999/xlink" xmlns="http://www.w3.org/2000/svg" width="660" height="190" viewBox="0 0 660 190" preserveAspectRatio="none" aria-hidden="true">
+<defs>
+<path id="pine" d="M0 0 L-3 12 -1 11 -5 19 -2 18 -7 28 -3 26 -9 37 -4 35 -11 46 11 46 4 35 9 37 3 26 7 28 2 18 5 19 1 11 3 12Z"/>
+<linearGradient id="dgsky" x2="0" y2="1"><stop stop-color="#8abaea"/><stop offset=".37" stop-color="#c2d8f4"/><stop offset=".64" stop-color="#ffdeca"/><stop offset="1" stop-color="#ffb592"/></linearGradient>
+<radialGradient id="dg-light"><stop stop-color="#fffddb"/><stop offset=".3" stop-color="#ffe5ba" stop-opacity=".8"/><stop offset="1" stop-color="#f9b9cc" stop-opacity="0"/></radialGradient>
+<linearGradient id="dgback" x1=".1" y1=".3" x2=".6" y2="1"><stop stop-color="#949bdb"/><stop offset="1" stop-color="#e8bad4"/></linearGradient>
+<linearGradient id="dgridge" x1="0" y1=".1" x2=".5" y2="1"><stop stop-color="#5373b7"/><stop offset="1" stop-color="#aaa9dd"/></linearGradient>
+<linearGradient id="dgfront" x1=".1" y1=".9" x2=".8" y2=".4"><stop stop-color="#233c78"/><stop offset=".65" stop-color="#4769ab"/><stop offset="1" stop-color="#808ec5"/></linearGradient>
+<linearGradient id="dglake" x2="0" y2="1"><stop stop-color="#fbd6c8"/><stop offset=".6" stop-color="#abbde8"/><stop offset="1" stop-color="#5a8ac7"/></linearGradient>
+</defs>
+<path fill="url(#dgsky)" d="M0 0h660v190H0z"/>
+<ellipse cx="208" cy="109" rx="192" ry="111" fill="url(#dg-light)"/>
+<circle cx="209" cy="99" r="22" fill="#fffae0"/>
+<path fill="#fff4f1" opacity=".52" d="M0 57Q42 58 88 64L41 63 114 69 0 66ZM227 76l96-7 42 5-48-1zM151 86l51-1-83-3-26 3z"/>
+<path fill="url(#dgback)" d="M0 75L64 68 133 101 167 98 217 115 255 103 269 106 345 74 389 95 520 66 660 83V160H0Z"/>
+<path fill="url(#dgridge)" d="M0 53Q35 58 65 82L96 89 126 104 149 110Q183 117 218 136L302 112 347 108 430 76 531 98 660 49V150H0Z"/>
+<path fill="url(#dglake)" d="M0 134H660V190H0Z"/>
+<path fill="url(#dgback)" opacity=".45" d="M0 135H183L83 180 0 194ZM268 134H660V190H560Z"/>
+<path fill="#fff6da" opacity=".78" d="M175 135h78l-54 2 33 1-60 2 35 1-12 3 45 2-81 2 58 2-15 1 54 2-89 2 39 1-22 3 46 1-33 2 53 3-100-3 31-4-27-3 23-1-28-3 39-5-10-3 16-2-51-1Z"/>
+<path fill="#788ac3" d="M660 55L551 104 444 93 323 125 242 136H660Z"/>
+<path fill="url(#dgfront)" d="M0 72Q55 98 85 117L147 134 168 140H0ZM660 81L568 99 511 119 443 125 397 141 324 148H660Z"/>
+<path fill="#324e8b" d="M0 105L42 121 71 139 118 151 181 159H0ZM660 123L595 144 473 148 381 158 300 165 255 168H660Z"/>
+<g id="dg-trees" fill="#203665">
+  <use xlink:href="#pine" transform="translate(0.07 100.19) scale(0.539 0.844)"/>
+  <use xlink:href="#pine" transform="translate(599.57 109.51) scale(0.364 0.570)"/>
+  <use xlink:href="#pine" transform="translate(86.04 144.66) scale(0.250 0.392)"/>
+  <use xlink:href="#pine" transform="translate(455.51 150.28) scale(0.285 0.446)"/>
+  <use xlink:href="#pine" transform="translate(88.72 135.81) scale(0.383 0.600)"/>
+  <use xlink:href="#pine" transform="translate(518.45 127.02) scale(0.395 0.618)"/>
+  <use xlink:href="#pine" transform="translate(169.70 175.78) scale(0.138 0.216)"/>
+  <use xlink:href="#pine" transform="translate(643.03 64.57) scale(0.841 1.317)"/>
+  <use xlink:href="#pine" transform="translate(170.62 175.59) scale(0.144 0.225)"/>
+  <use xlink:href="#pine" transform="translate(566.34 110.32) scale(0.465 0.728)"/>
+  <use xlink:href="#pine" transform="translate(9.59 113.19) scale(0.395 0.618)"/>
+  <use xlink:href="#pine" transform="translate(581.01 118.26) scale(0.305 0.478)"/>
+  <use xlink:href="#pine" transform="translate(61.63 131.17) scale(0.344 0.539)"/>
+  <use xlink:href="#pine" transform="translate(443.17 158.30) scale(0.215 0.337)"/>
+  <use xlink:href="#pine" transform="translate(78.69 121.34) scale(0.546 0.854)"/>
+  <use xlink:href="#pine" transform="translate(411.73 174.71) scale(0.094 0.147)"/>
+  <use xlink:href="#pine" transform="translate(46.07 110.59) scale(0.571 0.893)"/>
+  <use xlink:href="#pine" transform="translate(464.26 151.68) scale(0.236 0.369)"/>
+  <use xlink:href="#pine" transform="translate(135.21 164.05) scale(0.169 0.264)"/>
+  <use xlink:href="#pine" transform="translate(640.78 71.50) scale(0.753 1.178)"/>
+  <use xlink:href="#pine" transform="translate(68.27 133.96) scale(0.331 0.518)"/>
+  <use xlink:href="#pine" transform="translate(607.88 96.81) scale(0.512 0.802)"/>
+  <use xlink:href="#pine" transform="translate(70.02 140.68) scale(0.244 0.382)"/>
+  <use xlink:href="#pine" transform="translate(600.85 104.26) scale(0.433 0.677)"/>
+  <use xlink:href="#pine" transform="translate(151.45 170.55) scale(0.141 0.220)"/>
+  <use xlink:href="#pine" transform="translate(544.16 131.11) scale(0.251 0.394)"/>
+  <use xlink:href="#pine" transform="translate(91.45 132.38) scale(0.441 0.691)"/>
+  <use xlink:href="#pine" transform="translate(505.99 137.07) scale(0.298 0.466)"/>
+  <use xlink:href="#pine" transform="translate(87.00 150.43) scale(0.174 0.272)"/>
+  <use xlink:href="#pine" transform="translate(537.75 107.73) scale(0.598 0.936)"/>
+  <use xlink:href="#pine" transform="translate(153.09 166.76) scale(0.199 0.312)"/>
+  <use xlink:href="#pine" transform="translate(422.91 166.37) scale(0.172 0.269)"/>
+  <use xlink:href="#pine" transform="translate(141.43 166.09) scale(0.164 0.257)"/>
+  <use xlink:href="#pine" transform="translate(608.63 67.66) scale(0.915 1.432)"/>
+  <use xlink:href="#pine" transform="translate(96.43 139.79) scale(0.358 0.560)"/>
+  <use xlink:href="#pine" transform="translate(505.32 121.97) scale(0.510 0.798)"/>
+  <use xlink:href="#pine" transform="translate(159.38 172.44) scale(0.145 0.226)"/>
+  <use xlink:href="#pine" transform="translate(500.65 144.13) scale(0.218 0.341)"/>
+  <use xlink:href="#pine" transform="translate(29.47 106.66) scale(0.562 0.879)"/>
+  <use xlink:href="#pine" transform="translate(593.69 82.35) scale(0.761 1.191)"/>
+  <use xlink:href="#pine" transform="translate(55.81 112.85) scale(0.576 0.902)"/>
+  <use xlink:href="#pine" transform="translate(407.81 172.89) scale(0.132 0.207)"/>
+  <use xlink:href="#pine" transform="translate(109.29 150.00) scale(0.265 0.415)"/>
+  <use xlink:href="#pine" transform="translate(541.09 102.02) scale(0.666 1.042)"/>
+  <use xlink:href="#pine" transform="translate(106.85 150.85) scale(0.244 0.381)"/>
+  <use xlink:href="#pine" transform="translate(502.29 144.87) scale(0.202 0.316)"/>
+  <use xlink:href="#pine" transform="translate(45.94 115.09) scale(0.508 0.794)"/>
+  <use xlink:href="#pine" transform="translate(561.04 106.25) scale(0.540 0.845)"/>
+  <use xlink:href="#pine" transform="translate(139.53 161.34) scale(0.223 0.349)"/>
+  <use xlink:href="#pine" transform="translate(655.28 55.75) scale(0.922 1.443)"/>
+  <use xlink:href="#pine" transform="translate(23.91 106.05) scale(0.549 0.859)"/>
+  <use xlink:href="#pine" transform="translate(521.66 137.10) scale(0.244 0.382)"/>
+  <use xlink:href="#pine" transform="translate(36.06 106.36) scale(0.591 0.925)"/>
+  <use xlink:href="#pine" transform="translate(565.28 108.29) scale(0.497 0.778)"/>
+  <use xlink:href="#pine" transform="translate(44.84 104.43) scale(0.652 1.020)"/>
+  <use xlink:href="#pine" transform="translate(626.57 67.83) scale(0.852 1.333)"/>
+  <use xlink:href="#pine" transform="translate(95.46 137.49) scale(0.386 0.604)"/>
+  <use xlink:href="#pine" transform="translate(401.15 177.50) scale(0.091 0.142)"/>
+  <use xlink:href="#pine" transform="translate(168.65 174.72) scale(0.148 0.232)"/>
+  <use xlink:href="#pine" transform="translate(619.74 95.41) scale(0.492 0.769)"/>
+  <use xlink:href="#pine" transform="translate(132.87 153.72) scale(0.303 0.475)"/>
+  <use xlink:href="#pine" transform="translate(600.55 80.69) scale(0.761 1.191)"/>
+  <use xlink:href="#pine" transform="translate(129.93 165.12) scale(0.134 0.209)"/>
+  <use xlink:href="#pine" transform="translate(503.05 126.71) scale(0.452 0.707)"/>
+  <use xlink:href="#pine" transform="translate(146.31 166.83) scale(0.173 0.270)"/>
+  <use xlink:href="#pine" transform="translate(637.39 102.12) scale(0.339 0.530)"/>
+  <use xlink:href="#pine" transform="translate(50.46 120.99) scale(0.443 0.693)"/>
+  <use xlink:href="#pine" transform="translate(402.35 176.48) scale(0.101 0.158)"/>
+  <use xlink:href="#pine" transform="translate(36.17 114.12) scale(0.484 0.757)"/>
+  <use xlink:href="#pine" transform="translate(572.80 104.83) scale(0.520 0.813)"/>
+  <use xlink:href="#pine" transform="translate(137.04 165.94) scale(0.149 0.234)"/>
+  <use xlink:href="#pine" transform="translate(497.51 132.51) scale(0.390 0.610)"/>
+  <use xlink:href="#pine" transform="translate(178.03 182.12) scale(0.081 0.127)"/>
+  <use xlink:href="#pine" transform="translate(599.12 93.13) scale(0.593 0.928)"/>
+  <use xlink:href="#pine" transform="translate(75.81 131.20) scale(0.398 0.623)"/>
+  <use xlink:href="#pine" transform="translate(525.98 131.48) scale(0.308 0.482)"/>
+  <use xlink:href="#pine" transform="translate(92.45 136.19) scale(0.392 0.614)"/>
+  <use xlink:href="#pine" transform="translate(637.81 83.43) scale(0.597 0.934)"/>
+  <use xlink:href="#pine" transform="translate(146.97 165.10) scale(0.199 0.312)"/>
+  <use xlink:href="#pine" transform="translate(542.27 129.16) scale(0.285 0.446)"/>
+  <use xlink:href="#pine" transform="translate(112.76 142.09) scale(0.388 0.607)"/>
+  <use xlink:href="#pine" transform="translate(656.67 62.14) scale(0.829 1.297)"/>
+  <use xlink:href="#pine" transform="translate(78.99 128.70) scale(0.445 0.696)"/>
+  <use xlink:href="#pine" transform="translate(542.19 105.54) scale(0.613 0.960)"/>
+  <use xlink:href="#pine" transform="translate(58.09 138.06) scale(0.235 0.368)"/>
+  <use xlink:href="#pine" transform="translate(554.74 102.47) scale(0.613 0.960)"/>
+  <use xlink:href="#pine" transform="translate(25.43 125.52) scale(0.284 0.445)"/>
+  <use xlink:href="#pine" transform="translate(649.40 52.28) scale(0.990 1.550)"/>
+  <use xlink:href="#pine" transform="translate(37.52 111.27) scale(0.529 0.827)"/>
+  <use xlink:href="#pine" transform="translate(529.44 126.24) scale(0.369 0.577)"/>
+  <use xlink:href="#pine" transform="translate(4.48 94.35) scale(0.637 0.997)"/>
+  <use xlink:href="#pine" transform="translate(537.14 120.06) scale(0.429 0.671)"/>
+  <use xlink:href="#pine" transform="translate(29.16 122.33) scale(0.343 0.537)"/>
+  <use xlink:href="#pine" transform="translate(502.42 126.06) scale(0.463 0.724)"/>
+  <use xlink:href="#pine" transform="translate(180.31 181.46) scale(0.099 0.155)"/>
+  <use xlink:href="#pine" transform="translate(472.89 155.37) scale(0.156 0.243)"/>
+  <use xlink:href="#pine" transform="translate(31.51 101.23) scale(0.645 1.009)"/>
+  <use xlink:href="#pine" transform="translate(653.12 62.95) scale(0.830 1.298)"/>
+  <use xlink:href="#pine" transform="translate(42.32 105.61) scale(0.626 0.979)"/>
+  <use xlink:href="#pine" transform="translate(421.18 165.66) scale(0.188 0.294)"/>
+  <use xlink:href="#pine" transform="translate(123.54 155.05) scale(0.249 0.390)"/>
+  <use xlink:href="#pine" transform="translate(465.85 144.32) scale(0.333 0.521)"/>
+  <use xlink:href="#pine" transform="translate(36.58 112.18) scale(0.512 0.802)"/>
+  <use xlink:href="#pine" transform="translate(570.30 101.30) scale(0.577 0.903)"/>
+  <use xlink:href="#pine" transform="translate(149.17 171.00) scale(0.126 0.196)"/>
+  <use xlink:href="#pine" transform="translate(525.21 129.04) scale(0.344 0.539)"/>
+  <use xlink:href="#pine" transform="translate(118.32 144.68) scale(0.373 0.584)"/>
+  <use xlink:href="#pine" transform="translate(541.73 113.52) scale(0.504 0.789)"/>
+  <use xlink:href="#pine" transform="translate(182.40 182.79) scale(0.089 0.139)"/>
+  <use xlink:href="#pine" transform="translate(575.90 95.25) scale(0.642 1.005)"/>
+  <use xlink:href="#pine" transform="translate(52.22 109.13) scale(0.614 0.962)"/>
+  <use xlink:href="#pine" transform="translate(493.14 147.10) scale(0.202 0.316)"/>
+  <use xlink:href="#pine" transform="translate(54.72 127.19) scale(0.373 0.584)"/>
+  <use xlink:href="#pine" transform="translate(644.21 81.81) scale(0.598 0.936)"/>
+  <use xlink:href="#pine" transform="translate(174.60 179.82) scale(0.100 0.157)"/>
+  <use xlink:href="#pine" transform="translate(554.84 116.07) scale(0.424 0.664)"/>
+  <use xlink:href="#pine" transform="translate(131.88 160.96) scale(0.199 0.311)"/>
+  <use xlink:href="#pine" transform="translate(539.48 114.66) scale(0.496 0.776)"/>
+  <use xlink:href="#pine" transform="translate(26.28 104.14) scale(0.585 0.915)"/>
+  <use xlink:href="#pine" transform="translate(601.25 115.55) scale(0.274 0.430)"/>
+  <use xlink:href="#pine" transform="translate(21.23 113.73) scale(0.432 0.676)"/>
+  <use xlink:href="#pine" transform="translate(552.71 99.24) scale(0.665 1.041)"/>
+  <use xlink:href="#pine" transform="translate(14.93 88.94) scale(0.752 1.178)"/>
+  <use xlink:href="#pine" transform="translate(527.26 126.95) scale(0.366 0.574)"/>
+  <use xlink:href="#pine" transform="translate(26.31 122.44) scale(0.331 0.517)"/>
+  <use xlink:href="#pine" transform="translate(448.72 160.10) scale(0.172 0.269)"/>
+  <use xlink:href="#pine" transform="translate(2.15 114.82) scale(0.344 0.538)"/>
+  <use xlink:href="#pine" transform="translate(611.27 90.15) scale(0.593 0.929)"/>
+  <use xlink:href="#pine" transform="translate(68.40 126.10) scale(0.440 0.689)"/>
+  <use xlink:href="#pine" transform="translate(581.54 109.48) scale(0.425 0.666)"/>
+  <use xlink:href="#pine" transform="translate(18.43 117.02) scale(0.376 0.588)"/>
+  <use xlink:href="#pine" transform="translate(430.68 161.42) scale(0.214 0.335)"/>
+  <use xlink:href="#pine" transform="translate(64.17 116.58) scale(0.557 0.871)"/>
+</g>
+<path fill="#203665" d="M0 130L37 145 76 163 140 172 199 176 241 190H0ZM660 112L600 153 484 170 393 176 359 190H660Z"/>
+<g fill="none" stroke="#444e79" stroke-width="1.3" stroke-linecap="round"><path d="M118 65q4-1 7 3 3-5 8-5m17-10q3 0 5 3 2-4 6-4m-16 17 4 2 5-3"/>
+</g>
+</svg>

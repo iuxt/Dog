@@ -25,28 +25,6 @@ private func loginStatus() -> String {
     }
 }
 
-// Register once. Removing the app in System Settings must survive later updates.
-private func configureLoginItem() {
-    guard #available(macOS 13.0, *) else { return }
-    let defaults = UserDefaults.standard
-    let key = "didConfigureLoginItem"
-    guard !defaults.bool(forKey: key) else { return }
-    let item = SMAppService.mainApp
-    do {
-        // macOS can return .notFound before the first login item record exists.
-        var status = item.status
-        if status == .notRegistered || status == .notFound {
-            try item.register()
-            status = item.status
-        }
-        if status == .enabled || status == .requiresApproval {
-            defaults.set(true, forKey: key)
-        }
-    } catch {
-        writeStderr("无法注册登录项：\(error as NSError)")
-    }
-}
-
 private func openServiceLog() throws {
     let folder = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent("Library/Logs/Dog", isDirectory: true)
@@ -113,35 +91,16 @@ private final class ShortcutService {
     }
 }
 
-private func makeStatusItem() -> NSStatusItem? {
-    guard let url = Bundle.main.url(forResource: "DogMenuTemplate", withExtension: "svg"),
-          let image = NSImage(contentsOf: url) else {
-        writeStderr("无法加载菜单栏图标 DogMenuTemplate.svg")
-        return nil
-    }
-    image.isTemplate = true
-    let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-    item.button?.image = image
-    item.button?.toolTip = "Dog"
-    item.button?.setAccessibilityLabel("Dog")
-
-    let menu = NSMenu(title: "Dog")
-    #if canImport(Sparkle)
-    MainActor.assumeIsolated { DogUpdates.shared.install(in: menu) }
-    #endif
-    menu.addItem(withTitle: "退出 Dog", action: #selector(NSApplication.terminate(_:)),
-                 keyEquivalent: "q").target = NSApp
-    item.menu = menu
-    return item
-}
-
 private func serve(asApp: Bool) throws {
     if asApp { try openServiceLog() }
     let socket = try CommandSocket(path: CommandSocket.defaultPath, server: true)
     let app = NSApplication.shared
     app.setActivationPolicy(.accessory)
-    let statusItem = asApp ? makeStatusItem() : nil
-    if asApp { configureLoginItem() }
+    #if canImport(Sparkle)
+    if asApp {
+        MainActor.assumeIsolated { app.delegate = SettingsController.shared }
+    }
+    #endif
     _ = NSScreen.screens
     _ = NSWorkspace.shared.frontmostApplication
     AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), 0.15)
@@ -154,7 +113,7 @@ private func serve(asApp: Bool) throws {
         let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
         _ = AXIsProcessTrustedWithOptions(options)
     }
-    withExtendedLifetime((source, statusItem)) { app.run() }
+    withExtendedLifetime(source) { app.run() }
 }
 
 private func syncRules() throws -> Int32 {

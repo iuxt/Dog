@@ -29,7 +29,8 @@ def build_app(app, info, architectures, identity):
     binary.parent.mkdir(parents=True)
     resources.mkdir()
     shutil.copyfile(info, contents / "Info.plist")
-    for source in ("Resources/DogMenuTemplate.svg", "Karabiner-Elements.json",
+    for source in ("Resources/DogMenuTemplate.svg", "Resources/Lake.svg",
+                   "Karabiner-Elements.json",
                    "sync_rules.py", "THIRD_PARTY_NOTICES.md"):
         shutil.copy(ROOT / source, resources)
     metadata = plistlib.loads(info.read_bytes())

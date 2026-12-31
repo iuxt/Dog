@@ -17,11 +17,15 @@ Dog 支持 macOS 13 及以上版本，通用 DMG 同时包含 Apple 芯片和 In
 
 DMG 安装后可直接用应用内的程序运行下文中的 `dog` 命令。已有源码安装时，请退出 Dog 并替换原位置的应用，以保留已有命令行链接。避免同时运行两份 Dog。
 
-### 自动更新
+### 设置与自动更新
 
-Dog 默认每天使用 Sparkle 检查一次更新，自动下载，在退出时安装。可通过菜单栏黑柴图标选择「检查更新…」，或在「设置 → 关于 Dog」中改为每小时、每天、每周或仅手动。发现新版本后，菜单中会显示更新日志入口。客户端按版本读取 GitHub Release 正文，支持查看完整提交记录。网络不可用、接口限流或旧版本缺少正文时，使用签名清单内的说明或发布页链接。
+点击菜单栏黑柴图标，选择「设置…」。设置即时生效，保存在 Dog 的 UserDefaults 中。重复打开 Dog 可以回到设置窗口。
 
-Sparkle 替换应用包，保留已保存的自定义套接字地址。它不会自动改写 Karabiner 配置。如果本机与发布包使用不同的签名证书，自动更新后可能需要重新授予辅助功能权限。希望一直使用本机证书时，请选择「仅手动」并继续通过 `./update.sh` 更新。
+- **常规**可控制登录时启动和菜单栏图标。隐藏图标后快捷键仍然可用，从「应用程序」重新打开 Dog，可在「常规」中恢复图标。登录项状态来自 macOS，若显示「待批准」，Dog 当前不会自动启动，可前往系统设置批准或取消注册。
+- **软件更新**默认每天通过 Sparkle 检查更新，自动下载，在退出时安装。检查频率可选每小时、每天或每周。关闭「自动检查更新」后，仍可从菜单栏或设置中点「检查更新…」。也可单独关闭「自动下载并安装」。
+- **关于 Dog**显示当前版本、更新日志、完整提交记录和 GitHub 发布页。发现新版本后，菜单中会出现对应的更新日志入口。更新弹窗可直接使用签名清单中的说明，设置页会同时从 GitHub 获取最新正文。关于页加载失败后可点击「重试」或直接打开发布页。
+
+Sparkle 替换应用包，保留已保存的自定义套接字地址。它不会自动改写 Karabiner 配置。如果本机与发布包使用不同的签名证书，自动更新后可能需要重新授予辅助功能权限。希望一直使用本机证书时，请关闭「自动检查更新」并继续通过 `./update.sh` 更新。
 
 ### 从源码安装
 
@@ -51,7 +55,7 @@ open 'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibil
 
 ### 启动与退出
 
-双击 `~/Applications/Dog.app` 即可在后台运行。应用没有主窗口或 Dock 图标，重复打开会复用已运行的实例。也可以在终端执行以下命令。
+双击 `~/Applications/Dog.app` 即可在后台运行。应用没有 Dock 图标，重复打开会在已运行的实例中显示设置。也可以在终端执行以下命令。
 
 ```bash
 open -g "$HOME/Applications/Dog.app"
@@ -239,6 +243,8 @@ Swift 程序也支持直接调用。窗口操作期间会忽略新的窗口命�
 
 在仓库根目录运行 `python3 tests/test_macos.py` 检查合并编译、窗口操作、亮度防抖与互斥、签名与验签失败处理、重复安装、规则同步和服务通信。安装测试会模拟钥匙串查询、签名工具和应用的退出与启动。测试使用临时目录、模拟显示器和独立的测试接收器，不修改现用配置，也不移动窗口或调节显示器亮度。
 
+在有图形界面的 Mac 上运行 `python3 tests/test_settings.py`，验证设置窗口、菜单栏图标、登录项状态、更新偏好和日志链接。测试使用独立的应用标识、模拟登录项和构建所用的 Sparkle 框架。首次运行会下载并校验 Sparkle。
+
 ## 版本与发布
 
 根目录 `VERSION` 是唯一版本来源。使用三段十进制数字，每段范围为 0 到 65534。脚本同步 `Info.plist` 的显示版本与构建版本。菜单、命令行 `dog --version`、磁盘镜像和更新清单都从这些信息取值。
@@ -256,6 +262,8 @@ Swift 程序也支持直接调用。窗口操作期间会忽略新的窗口命�
 1. 任选一条命令递增版本，分别为 `./scripts/version.py bump-patch`、`./scripts/version.py bump-minor` 或 `./scripts/version.py bump-major`。要添加本次补充说明，可在根目录编写 `RELEASE_NOTES.md`，下次发布前更新或移除。安装说明维护在 [installation.md](.github/installation.md)。
 2. 提交 `VERSION`、`Info.plist` 及其他相关改动。**任何分支的推送只要变更根目录的 `VERSION`，都会触发公开发布**。首次加入该文件也会触发。
 3. 在 [Actions](https://github.com/iuxt/Dog/actions/workflows/release.yml) 确认构建和签名成功，核对 [最新 Release](https://github.com/iuxt/Dog/releases/latest) 的 `v<版本>` 标签、更新日志、通用 DMG 和 `appcast.xml`。
+
+GitHub Actions 使用 `xcode-27` 运行器，签名前校验 Xcode 和 macOS SDK 主版本均为 27。最低部署版本仍为 macOS 13。
 
 GitHub Actions 从仓库密钥 `MACOS_CERTIFICATE_P12`（Base64 编码的 Apple Development 证书及其私钥）和 `MACOS_CERTIFICATE_PASSWORD`（副本的导入密码）加载签名身份。工作流通过 [ci-build.sh](scripts/ci-build.sh) 创建临时钥匙串，仅从中选证，调用 `./scripts/build.py` 完成构建和验签，退出时清理。换证时同时更新这两个密钥。切勿提交证书包或密码。
 

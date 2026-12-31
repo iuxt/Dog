@@ -15,13 +15,25 @@ concurrency:
 
 jobs:
   release:
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Verify Xcode and macOS SDK
+        run: |
+          xcode="$(xcodebuild -version | awk 'NR == 1 {print $2}')"
+          sdk="$(xcrun --sdk macosx --show-sdk-version)"
+          echo "Xcode $xcode"
+          echo "macOS SDK $sdk"
+          if [[ "${xcode%%.*}" != 27 || "${sdk%%.*}" != 27 ]]; then
+            echo "::error::Dog requires Xcode 27 and macOS SDK 27"
+            exit 1
+          fi
+          sdkroot="$(xcrun --sdk macosx --show-sdk-path)"
+          echo "SDKROOT=$sdkroot" >> "$GITHUB_ENV"
       - name: Check version and changelog scripts
         run: python3 tests/test_release.py
       - name: Build and sign universal macOS client

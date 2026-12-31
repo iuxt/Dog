@@ -4,6 +4,8 @@
 <dict>
 	<key>CFBundleIdentifier</key>
 	<string>iuxt.dog</string>
+	<key>CFBundleAllowMixedLocalizations</key>
+	<true/>
 	<key>CFBundleName</key>
 	<string>Dog</string>
 	<key>CFBundleDisplayName</key>

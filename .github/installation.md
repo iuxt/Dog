@@ -8,4 +8,4 @@
 /Applications/Dog.app/Contents/MacOS/Dog sync-rules
 ```
 
-菜单栏的黑柴图标提供「检查更新」和「设置 → 关于 Dog」。[源码安装、权限与快捷键说明](https://github.com/iuxt/Dog#安装与更新)
+从菜单栏的黑柴图标打开「设置…」，可管理登录项、菜单栏图标和软件更新。隐藏图标后，重新打开 Dog 即可返回设置。[源码安装、权限与快捷键说明](https://github.com/iuxt/Dog#安装与更新)

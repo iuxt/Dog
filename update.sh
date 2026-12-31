@@ -99,7 +99,7 @@ if [ ! -x "$binary" ] || ! cmp -s "$info" "$app/Contents/Info.plist" ||
     force_rebuild=true
 fi
 for source in "$script_dir"/scripts/*.py "$script_dir/VERSION" "$rules_source" "$script_dir/sync_rules.py" \
-              "${sources[@]}" "$notices" "$menu_icon" "${icon_inputs[@]}"; do
+              "${sources[@]}" "$notices" "$menu_icon" "$script_dir/Resources/Lake.svg" "${icon_inputs[@]}"; do
     if [ "$source" -nt "$binary" ]; then force_rebuild=true; fi
 done
 if [ "$force_rebuild" = true ]; then

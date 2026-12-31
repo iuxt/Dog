@@ -1,0 +1,258 @@
+#if canImport(Sparkle)
+import ServiceManagement
+import SwiftUI
+
+// Add tool pages as cases with a symbol and a detail view. Only the three
+// app-wide pages belong in the first group.
+enum SettingsPage: String, CaseIterable, Identifiable {
+    case general = "常规", updates = "软件更新", about = "关于 Dog"
+
+    static let primary: [Self] = [.general, .updates, .about]
+    static let tools = allCases.filter { !primary.contains($0) }
+    var id: Self { self }
+    var icon: (String, Color) {
+        switch self {
+        case .general: return ("gearshape.fill", .gray)
+        case .updates: return ("arrow.triangle.2.circlepath", .blue)
+        case .about: return ("info.circle", .indigo)
+        }
+    }
+
+    var row: some View {
+        HStack(spacing: 9) {
+            Image(systemName: icon.0).font(.system(size: 14, weight: .medium))
+                .foregroundStyle(.white).frame(width: 23, height: 23).accessibilityHidden(true)
+                .background(icon.1.gradient, in: RoundedRectangle(cornerRadius: 6))
+            Text(rawValue)
+        }.padding(.vertical, 3).tag(self)
+    }
+}
+
+enum SettingsArtwork {
+    static let menuIcon = image("DogMenuTemplate")
+    static let lake = image("Lake")
+
+    private static func image(_ name: String) -> NSImage? {
+        Bundle.main.url(forResource: name, withExtension: "svg").flatMap(NSImage.init(contentsOf:))
+    }
+}
+
+struct SettingsView: View {
+    @ObservedObject var settings: SettingsController
+    @ObservedObject var updates: DogUpdates
+    private enum NotesLoad {
+        case loading, loaded(ReleaseNotes.Summary), failed
+    }
+    @State private var currentNotes = NotesLoad.loading
+
+    private func logo(_ size: CGFloat) -> some View {
+        Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: size, height: size)
+    }
+
+    var body: some View {
+        NavigationSplitView {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 10) {
+                    logo(58)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Dog").font(.title2.bold())
+                        Text("版本 " + dogVersion).font(.callout).foregroundStyle(.secondary)
+                    }
+                }.padding(.leading, 13).padding(.top, 6)
+                List(selection: $settings.page) {
+                    ForEach(SettingsPage.primary) { $0.row }
+                    if !SettingsPage.tools.isEmpty {
+                        Section("工具") { ForEach(SettingsPage.tools) { $0.row } }
+                    }
+                }.listStyle(.sidebar)
+            }.navigationSplitViewColumnWidth(min: 190, ideal: 212, max: 265)
+        } detail: {
+            Form {
+                switch settings.page {
+                case .general: general
+                case .updates: softwareUpdates
+                case .about: about
+                }
+            }
+            .formStyle(.grouped).toggleStyle(.switch)
+            .navigationTitle(settings.page.rawValue)
+            .id(settings.page)
+        }
+        .frame(minWidth: 740, minHeight: 565)
+    }
+
+    @ViewBuilder private var general: some View {
+        MenuPreview(settings: settings, updates: updates)
+            .clipShape(RoundedRectangle(cornerRadius: 15)).listRowInsets(EdgeInsets())
+        Section("启动与显示") {
+            if settings.loginStatus == .requiresApproval {
+                LabeledContent("登录时启动 Dog") {
+                    Text("待批准，当前不会自动启动").foregroundStyle(.secondary)
+                    Button("取消注册") { settings.setLoginEnabled(false) }
+                }
+            } else {
+                Toggle(isOn: Binding(get: { settings.loginEnabled }, set: settings.setLoginEnabled)) {
+                    Text("登录时启动 Dog")
+                    Text("登录 Mac 后自动在后台运行。")
+                }.accessibilityLabel("登录时启动 Dog")
+            }
+            if let error = settings.loginError {
+                Text(error).foregroundStyle(.red)
+            }
+            if settings.loginStatus == .requiresApproval || settings.loginError != nil {
+                Button("在系统设置中管理登录项…") { SMAppService.openSystemSettingsLoginItems() }
+            }
+            Toggle(isOn: $settings.showMenuBarIcon) {
+                Text("在菜单栏显示 Dog")
+                Text(settings.showMenuBarIcon ? "隐藏后，重新打开 Dog 即可进入设置。"
+                     : "Dog 仍在后台运行。从「应用程序」打开 Dog 可返回设置。")
+            }.accessibilityLabel("在菜单栏显示 Dog")
+        }
+        Section("软件更新") { status }
+    }
+
+    private var status: some View {
+        HStack(spacing: 12) {
+            if case .checking = updates.state {
+                ProgressView().controlSize(.small)
+            } else if settings.page == .updates {
+                logo(48)
+            } else if case .noUpdate = updates.state {
+                Image(systemName: "checkmark.circle").font(.title2).foregroundStyle(.green)
+            } else {
+                Image(systemName: "arrow.triangle.2.circlepath").font(.title2).foregroundStyle(.blue)
+            }
+            VStack(alignment: .leading, spacing: 3) {
+                Text(updates.started ? updates.state.title : "更新服务不可用").fontWeight(.medium)
+                if case .failed(let message) = updates.state {
+                    Text(message).font(.callout).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                let schedule = updates.automatic ? updates.frequency.title + "自动检查" : "仅手动检查"
+                Text("版本 " + dogVersion + " · " + schedule).font(.callout).foregroundStyle(.secondary)
+            }
+            Spacer()
+            Button("检查更新…", action: updates.check).disabled(!updates.canCheck)
+        }.padding(.vertical, 4)
+    }
+
+    @ViewBuilder private var softwareUpdates: some View {
+        status
+        if let release = updates.state.release {
+            Section("Dog \(release.version) 更新日志") {
+                notes(release.summary)
+            }
+        }
+        Section("自动更新") {
+            Toggle("自动检查更新", isOn: $updates.automatic)
+            Picker("检查频率", selection: $updates.frequency) {
+                ForEach(UpdateFrequency.allCases, id: \.self) { Text($0.title).tag($0) }
+            }.disabled(!updates.automatic)
+            Toggle(isOn: $updates.downloads) {
+                Text("自动下载并安装")
+                Text("下载完成后，在退出 Dog 时安装。")
+            }.accessibilityLabel("自动下载并安装").disabled(!updates.automatic)
+        }.disabled(!updates.started)
+        Section("版本记录") {
+            LabeledContent("当前版本", value: dogVersion)
+            Button("查看更新日志") { settings.page = .about }
+        }
+    }
+
+    @ViewBuilder private func notes(_ summary: ReleaseNotes.Summary) -> some View {
+        Text(summary.content).lineSpacing(4).textSelection(.enabled)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .fixedSize(horizontal: false, vertical: true)
+        if let url = summary.history { Link("完整提交记录", destination: url) }
+    }
+
+    @ViewBuilder private var about: some View {
+        VStack(spacing: 6) {
+            logo(94)
+            Text("Dog").font(.title.bold())
+            Text("版本 " + dogVersion).foregroundStyle(.secondary)
+            Text("macOS 轻量工具集").foregroundStyle(.secondary)
+        }.frame(maxWidth: .infinity).padding(.vertical, 8)
+        Button("软件更新…") { settings.page = .updates }
+        Section(dogVersion + " 更新日志") {
+            switch currentNotes {
+            case .loaded(let summary):
+                notes(summary)
+            case .failed:
+                HStack {
+                    Text("暂时无法载入更新日志。").foregroundStyle(.secondary)
+                    Spacer()
+                    Button("重试") { currentNotes = .loading }
+                }
+            case .loading:
+                ProgressView("正在载入更新日志…").controlSize(.small)
+                    .task {
+                        let tag = "v" + dogVersion
+                        let body = await ReleaseNotes.fetch(tag: tag)
+                        guard !Task.isCancelled else { return }
+                        currentNotes = body.map { .loaded(ReleaseNotes.Summary($0, tag: tag)) } ?? .failed
+                    }
+            }
+            if let url = URL(string: "\(repository)/releases/tag/v\(dogVersion)") {
+                Link("在 GitHub 上查看完整发布说明", destination: url)
+            }
+        }
+    }
+}
+
+private struct MenuPreview: View {
+    @ObservedObject var settings: SettingsController
+    @ObservedObject var updates: DogUpdates
+    @State private var expanded = true
+
+    var body: some View {
+        ZStack(alignment: .topTrailing) {
+            if let lake = SettingsArtwork.lake {
+                Image(nsImage: lake).resizable().accessibilityHidden(true)
+            } else {
+                Rectangle().fill(Color.blue.gradient)
+            }
+            HStack(spacing: 12) {
+                Image(systemName: "apple.logo")
+                Text("访达").fontWeight(.semibold)
+                Text("文件")
+                Text("编辑")
+                Spacer()
+                if settings.showMenuBarIcon {
+                    Button { expanded.toggle() } label: {
+                        Image(nsImage: SettingsArtwork.menuIcon ?? NSApp.applicationIconImage).renderingMode(.template).resizable().frame(width: 17, height: 17)
+                            .foregroundStyle(expanded ? Color.white : Color.primary)
+                            .frame(width: 34, height: 23)
+                            .background(expanded ? Color.accentColor : .clear, in: RoundedRectangle(cornerRadius: 6))
+                    }.buttonStyle(.plain).accessibilityLabel("Dog 菜单")
+                }
+                Image(systemName: "battery.100percent")
+                Image(systemName: "wifi")
+                Text(Date(), style: .time)
+            }.font(.callout).padding(.horizontal, 14).frame(height: 28).background(.thinMaterial)
+            if settings.showMenuBarIcon && expanded {
+                VStack(alignment: .leading, spacing: 9) {
+                    Button { settings.page = .about } label: { Label("关于 Dog", systemImage: "info.circle") }
+                    Divider()
+                    Button { expanded = false } label: { Label("设置…", systemImage: "gearshape") }
+                    Button(action: updates.check) { Label("检查更新…", systemImage: "arrow.triangle.2.circlepath") }
+                        .disabled(!updates.canCheck)
+                }.buttonStyle(.plain).font(.callout).padding(13).frame(width: 150)
+                    .modifier(MenuMaterial()).padding(.trailing, 88).padding(.top, 32)
+            }
+        }
+        .frame(height: 172)
+        .onChange(of: settings.showMenuBarIcon) { expanded = $0 }
+    }
+}
+
+private struct MenuMaterial: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(macOS 26, *) {
+            content.glassEffect(.regular, in: .rect(cornerRadius: 15))
+        } else {
+            content.background(.regularMaterial, in: RoundedRectangle(cornerRadius: 15))
+        }
+    }
+}
+#endif

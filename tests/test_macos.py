@@ -357,8 +357,9 @@ class MacOSTests(unittest.TestCase):
                 self.assertEqual(info["CFBundleDisplayName"], "Dog")
                 self.assertEqual(info["CFBundleIconFile"], "AppIcon")
                 resources = app / "Contents/Resources"
-                self.assertEqual((resources / "DogMenuTemplate.svg").read_bytes(),
-                                 (repo / "Resources/DogMenuTemplate.svg").read_bytes())
+                for asset in ("DogMenuTemplate.svg", "Lake.svg"):
+                    self.assertEqual((resources / asset).read_bytes(),
+                                     (repo / "Resources" / asset).read_bytes())
                 icon = (resources / "AppIcon.icns").read_bytes()
                 self.assertEqual(icon[:4], b"icns")
                 if iteration == 2:
