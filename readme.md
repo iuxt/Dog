@@ -4,6 +4,27 @@ Dog 是一套 macOS 快捷键，参考了 [capslock-yes](https://github.com/lian
 
 ## 安装与更新
 
+### 从 GitHub Release 安装
+
+Dog 支持 macOS 13 及以上版本，通用 DMG 同时包含 Apple 芯片和 Intel 版本。先安装并启动 Karabiner-Elements 16 或更新版本，再从 [GitHub Releases](https://github.com/iuxt/Dog/releases/latest) 下载 DMG，把 Dog.app 拖入「应用程序」。推出磁盘镜像后，从「应用程序」打开 Dog，按系统提示授予辅助功能权限。发布包使用 Apple Development 证书签名，未经 Apple 公证，首次打开可能受到 Gatekeeper 限制。也可使用下方的源码安装方式。
+
+首次安装或快捷键规则有变动时，执行以下命令。规则同步使用系统的 Python 3，需要安装 Xcode 命令行工具。
+
+```bash
+/Applications/Dog.app/Contents/MacOS/Dog sync-rules
+/Applications/Dog.app/Contents/MacOS/Dog status
+```
+
+DMG 安装后可直接用应用内的程序运行下文中的 `dog` 命令。已有源码安装时，请退出 Dog 并替换原位置的应用，以保留已有命令行链接。避免同时运行两份 Dog。
+
+### 自动更新
+
+Dog 默认每天使用 Sparkle 检查一次更新，自动下载，在退出时安装。可通过菜单栏黑柴图标选择「检查更新…」，或在「设置 → 关于 Dog」中改为每小时、每天、每周或仅手动。发现新版本后，菜单中会显示更新日志入口。客户端按版本读取 GitHub Release 正文，支持查看完整提交记录。网络不可用、接口限流或旧版本缺少正文时，使用签名清单内的说明或发布页链接。
+
+Sparkle 替换应用包，保留已保存的自定义套接字地址。它不会自动改写 Karabiner 配置。如果本机与发布包使用不同的签名证书，自动更新后可能需要重新授予辅助功能权限。希望一直使用本机证书时，请选择「仅手动」并继续通过 `./update.sh` 更新。
+
+### 从源码安装
+
 1. 安装支持 `send_user_command` 的 Karabiner-Elements 16 或更新版本。先打开一次，按提示启用后台服务、虚拟键盘驱动和辅助功能。首次使用 Swift 编译器可用 `xcode-select --install` 安装命令行工具。
 2. 确认钥匙串里有可用的 **Apple Development** 证书和对应私钥。只有一个有效身份时，脚本会自动选用。若有多个，请先按下方[代码签名](#代码签名)说明指定证书。在仓库根目录执行以下命令。
 
@@ -20,7 +41,7 @@ open 'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibil
 
 若列表中没有该应用，点「+」，按 ⇧⌘G 输入 `~/Applications/Dog.app`，回车选中应用后点「添加」。请核对系统提示的[授权范围](https://support.apple.com/zh-cn/guide/mac-help/mchl211c911f/27/mac/27)。完整授权允许程序控制整台 Mac 和所有 App。当前版本在操作窗口前会检查全局权限，按 App 授权时可能无法通过检查。再次运行 `~/.local/bin/dog status` 查看 `accessibility` 是否为 `true`。通过终端直接运行窗口命令还需要终端的相应权限。
 
-**每次成功更新都会重新打开 Dog**，即使程序和配置都没有变化。脚本按需编译，每次编译后自动签名并验签，确认成功才退出旧应用。使用 `./update.sh --force` 可强制重新编译和签名。
+**每次通过 `./update.sh` 成功安装都会重新打开 Dog**，即使程序和配置都没有变化。脚本按需编译，首次构建时从 GitHub 下载 Sparkle 并校验 SHA-256。每次编译后自动签名并验签，确认成功才退出旧应用。使用 `./update.sh --force` 可强制重新编译和签名。
 
 脚本将应用安装到 `~/Applications/Dog.app`，并在 `~/.local/bin/dog` 创建指向应用内程序的符号链接。命令行和后台服务共用同一份程序。要自定义命令目录，可用 `DOG_BIN_DIR="$HOME/bin" ./update.sh`，后续更新时也需指定同一目录。如果命令位置已有同名普通文件，脚本会先将它备份到 `~/Library/Application Support/Dog/Backups/`。
 
@@ -43,13 +64,16 @@ open -g "$HOME/Applications/Dog.app"
 
 ### 代码签名
 
-首次更新时，脚本将所选证书的 SHA-1 指纹保存在本机的 `~/Library/Application Support/Dog/signing-identity`。私钥留在钥匙串中。之后直接运行 `./update.sh` 即可复用该证书，程序的签名标识符固定为 `iuxt.dog`。
+`./update.sh` 和 `./scripts/build.py` 共用 [签名逻辑](scripts/signing.py)。本机优先使用 `MACOS_SIGN_IDENTITY`，其次使用 `./update.sh` 成功安装后保存在 `~/Library/Application Support/Dog/signing-identity` 的 SHA-1 指纹。没有指定或保存的指纹时，自动选择唯一有效的 Apple Development 身份。打包不会改变安装时保存的指纹。
+
+构建时依次签名 Sparkle.framework、Dog.app 和 DMG。应用和镜像分别使用 `iuxt.dog` 和 `iuxt.dog.dmg` 标识符，验签时核对证书指纹。找不到匹配身份或验签失败都会停止构建，`--no-check` 也不会跳过签名。
 
 如果有多个有效身份，或需要更换证书，先列出钥匙串中的身份，再将下方示例中的占位文字替换成所选 Apple Development 证书的 40 位指纹。也可以使用完整证书名称。
 
 ```bash
 security find-identity -v -p codesigning
 MACOS_SIGN_IDENTITY="<40 位 SHA-1 指纹>" ./update.sh
+MACOS_SIGN_IDENTITY="<40 位 SHA-1 指纹>" ./scripts/build.py
 ```
 
 已安装的程序使用临时签名或签名与所选证书不匹配时，脚本会从源码重新编译。找不到指定证书、有多个匹配项、签名失败或新程序验签失败时，脚本会在替换程序和重启服务前退出。
@@ -214,3 +238,25 @@ Swift 程序也支持直接调用。窗口操作期间会忽略新的窗口命�
 ## 回归检查
 
 在仓库根目录运行 `python3 tests/test_macos.py` 检查合并编译、窗口操作、亮度防抖与互斥、签名与验签失败处理、重复安装、规则同步和服务通信。安装测试会模拟钥匙串查询、签名工具和应用的退出与启动。测试使用临时目录、模拟显示器和独立的测试接收器，不修改现用配置，也不移动窗口或调节显示器亮度。
+
+## 版本与发布
+
+根目录 `VERSION` 是唯一版本来源。使用三段十进制数字，每段范围为 0 到 65534。脚本同步 `Info.plist` 的显示版本与构建版本。菜单、命令行 `dog --version`、磁盘镜像和更新清单都从这些信息取值。
+
+```bash
+./scripts/version.py get         # 查看版本
+./scripts/version.py check       # 只读检查
+./scripts/version.py sync        # 手动修改 VERSION 后同步
+./scripts/build.py               # 在 macOS 生成 dist/Dog-<版本>-macOS-universal.dmg
+./scripts/release.py --notes-only
+```
+
+构建默认先检查版本，仅显式传入 `--no-check` 可跳过一致性检查。本地构建需要 Apple Development 身份，无需 Sparkle 私钥。发布前可运行 `python3 tests/test_release.py` 和 `python3 tests/test_macos.py`。
+
+1. 任选一条命令递增版本，分别为 `./scripts/version.py bump-patch`、`./scripts/version.py bump-minor` 或 `./scripts/version.py bump-major`。要添加本次补充说明，可在根目录编写 `RELEASE_NOTES.md`，下次发布前更新或移除。安装说明维护在 [installation.md](.github/installation.md)。
+2. 提交 `VERSION`、`Info.plist` 及其他相关改动。**任何分支的推送只要变更根目录的 `VERSION`，都会触发公开发布**。首次加入该文件也会触发。
+3. 在 [Actions](https://github.com/iuxt/Dog/actions/workflows/release.yml) 确认构建和签名成功，核对 [最新 Release](https://github.com/iuxt/Dog/releases/latest) 的 `v<版本>` 标签、更新日志、通用 DMG 和 `appcast.xml`。
+
+GitHub Actions 从仓库密钥 `MACOS_CERTIFICATE_P12`（Base64 编码的 Apple Development 证书及其私钥）和 `MACOS_CERTIFICATE_PASSWORD`（副本的导入密码）加载签名身份。工作流通过 [ci-build.sh](scripts/ci-build.sh) 创建临时钥匙串，仅从中选证，调用 `./scripts/build.py` 完成构建和验签，退出时清理。换证时同时更新这两个密钥。切勿提交证书包或密码。
+
+工作流从上一个可达的正式版本标签开始提取最多 100 条非合并、非纯版本号提交，按时间倒序排列。首次发布读取全部历史。DMG 签名放在清单的 `sparkle:edSignature` 中，清单本身也签名。应用仅内置对应公钥。仓库 Actions 密钥 `SPARKLE_PRIVATE_KEY` 只在签名步骤传给 Sparkle 工具，勿将私钥放进项目。

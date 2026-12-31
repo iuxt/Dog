@@ -44,10 +44,13 @@ private func withAddress<T>(_ path: String,
 }
 
 final class CommandSocket {
+    // Sparkle replaces the entire bundle. Keep a source install's custom path across upgrades.
+    private static let support = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent("Library/Application Support/Dog")
     static let defaultPath = ProcessInfo.processInfo.environment["DOG_SOCKET"] ??
         (Bundle.main.object(forInfoDictionaryKey: "DogSocket") as? String) ??
-        FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Application Support/Dog/run/commands.sock").path
+        (try? String(contentsOf: support.appendingPathComponent("socket-path"), encoding: .utf8)) ??
+        support.appendingPathComponent("run/commands.sock").path
 
     private let fd: Int32
     private let lock: Int32

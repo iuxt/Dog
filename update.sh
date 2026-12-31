@@ -75,11 +75,9 @@ cp "$script_dir/Info.plist" "$info"
 icon="$script_dir/Resources/AppIcon.icon"
 fallback_icon="$script_dir/Resources/AppIcon.icns"
 menu_icon="$script_dir/Resources/DogMenuTemplate.svg"
-compile_icon=false
 icon_inputs=("$fallback_icon")
 if xcrun --find actool >/dev/null 2>&1 && sdk="$(xcrun --sdk macosx --show-sdk-version)" &&
    (( ${sdk%%.*} >= 26 )); then
-    compile_icon=true
     icon_inputs=("$icon/icon.json" "$icon"/Assets/*.svg)
     plutil -replace CFBundleIconName -string AppIcon "$info"
 fi
@@ -87,74 +85,26 @@ if [ "$endpoint" != "$default_endpoint" ]; then
     plutil -insert DogSocket -string "$endpoint" "$info"
 fi
 
-# 首次安装只自动选择唯一的 Apple Development 身份。之后按指纹匹配，避免静默换证。
+# 本机安装和通用 DMG 共用选证规则。固定本次构建的身份，避免中途换证。
+identity="$(python3 "$script_dir/scripts/signing.py")"
+export MACOS_SIGN_IDENTITY="$identity"
 saved_identity=""
 if [ -f "$identity_file" ]; then
     saved_identity="$(<"$identity_file")"
-    if [[ -z "${MACOS_SIGN_IDENTITY:-}" && ! "$saved_identity" =~ ^[[:xdigit:]]{40}$ ]]; then
-        echo "签名指纹文件无效，请用 MACOS_SIGN_IDENTITY 重新指定证书：$identity_file" >&2
-        exit 1
-    fi
 fi
-select_signing_identity() {
-    local requested="$1" identities line fingerprint name selected=""
-    local pattern='^[[:space:]]*[0-9]+\)[[:space:]]+([[:xdigit:]]{40})[[:space:]]+"(Apple Development: [^"]+)"$'
-    if [[ "$requested" =~ ^[[:xdigit:]]{40}$ ]]; then
-        requested="$(printf '%s' "$requested" | tr '[:lower:]' '[:upper:]')"
-    fi
-    identities="$(security find-identity -v -p codesigning)" || return 1
-    while IFS= read -r line; do
-        [[ "$line" =~ $pattern ]] || continue
-        fingerprint="${BASH_REMATCH[1]}"
-        name="${BASH_REMATCH[2]}"
-        [[ -z "$requested" || "$requested" == "$fingerprint" || "$requested" == "$name" ]] || continue
-        if [[ -n "$selected" && "$selected" != "$fingerprint" ]]; then
-            echo "匹配到多个 Apple Development 身份，请用 MACOS_SIGN_IDENTITY 指定完整的 SHA-1 指纹。" >&2
-            return 1
-        fi
-        selected="$fingerprint"
-    done <<< "$identities"
-    if [ -z "$selected" ]; then
-        echo "找不到匹配的 Apple Development 身份。请运行 security find-identity -v -p codesigning 检查，换证时用 MACOS_SIGN_IDENTITY 指定新指纹。" >&2
-        return 1
-    fi
-    printf '%s\n' "$selected"
-}
-
-identity="$(select_signing_identity "${MACOS_SIGN_IDENTITY:-$saved_identity}")"
-verify_signature() {
-    codesign --verify --strict -R="identifier \"$label\" and anchor apple generic and certificate leaf = H\"$identity\"" "$1"
-}
 
 # 对完整的应用包验签。只签名从本仓库新编译的程序。
 if [ ! -x "$binary" ] || ! cmp -s "$info" "$app/Contents/Info.plist" ||
-   ! verify_signature "$app" >/dev/null 2>&1; then
+   ! python3 "$script_dir/scripts/signing.py" --verify-app "$app" >/dev/null 2>&1; then
     force_rebuild=true
 fi
-for source in "${sources[@]}" "$notices" "$menu_icon" "${icon_inputs[@]}"; do
+for source in "$script_dir"/scripts/*.py "$script_dir/VERSION" "$rules_source" "$script_dir/sync_rules.py" \
+              "${sources[@]}" "$notices" "$menu_icon" "${icon_inputs[@]}"; do
     if [ "$source" -nt "$binary" ]; then force_rebuild=true; fi
 done
 if [ "$force_rebuild" = true ]; then
     echo "正在构建 Dog.app……"
-    resources="$staged_app/Contents/Resources"
-    mkdir -p "$staged_app/Contents/MacOS" "$resources"
-    install -m 0644 "$info" "$staged_app/Contents/Info.plist"
-    if [ "$compile_icon" = true ]; then
-        xcrun actool "$icon" --compile "$resources" --platform macosx --target-device mac \
-            --minimum-deployment-target 13.0 --app-icon AppIcon \
-            --output-partial-info-plist "$temporary_directory/icon.plist" \
-            --output-format human-readable-text --warnings --errors
-    else
-        install -m 0644 "$fallback_icon" "$resources/AppIcon.icns"
-    fi
-    install -m 0644 "$menu_icon" "$resources/DogMenuTemplate.svg"
-    swiftc -O -whole-module-optimization "${sources[@]}" \
-        -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __notices -Xlinker "$notices" \
-        -o "$staged_app/$executable"
-    echo "正在使用 Apple Development 证书签名并验证 Dog.app……"
-    codesign --force --options runtime --timestamp=none --identifier "$label" \
-        --sign "$identity" "$staged_app"
-    verify_signature "$staged_app"
+    "$script_dir/scripts/build.py" --stage-app "$staged_app"
 fi
 
 # 更新前只关闭此安装路径的 App。等待退出，避免 open 复用旧进程。
@@ -204,6 +154,15 @@ fi
 if [ "$saved_identity" != "$identity" ]; then
     printf '%s\n' "$identity" > "$temporary_directory/signing-identity"
     install -S -m 0600 "$temporary_directory/signing-identity" "$identity_file"
+fi
+
+# Sparkle 会整体替换应用包，保留自定义地址供更新后的应用和命令行读取。
+socket_file="$HOME/Library/Application Support/Dog/socket-path"
+if [ "$endpoint" != "$default_endpoint" ]; then
+    printf '%s' "$endpoint" > "$temporary_directory/socket-path"
+    install -S -m 0600 "$temporary_directory/socket-path" "$socket_file"
+elif [ -f "$socket_file" ]; then
+    rm -f "$socket_file"
 fi
 
 # 与 Finder 双击、登录时打开共用无参数启动入口。

@@ -2,8 +2,12 @@ import AppKit
 import Darwin
 import ServiceManagement
 
+let dogVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev"
+
 private let help = """
 用法：dog <命令>
+  --version                   显示客户端版本
+  sync-rules                  将应用内的规则同步到当前 Karabiner 配置
   serve                       在终端前台运行命令接收服务
   status                      查询常驻进程、登录自启、辅助功能权限和命令计数
   window <操作>               next | prev | 1..9 | fullscreen | resize | tile | tile-select
@@ -122,6 +126,9 @@ private func makeStatusItem() -> NSStatusItem? {
     item.button?.setAccessibilityLabel("Dog")
 
     let menu = NSMenu(title: "Dog")
+    #if canImport(Sparkle)
+    MainActor.assumeIsolated { DogUpdates.shared.install(in: menu) }
+    #endif
     menu.addItem(withTitle: "退出 Dog", action: #selector(NSApplication.terminate(_:)),
                  keyEquivalent: "q").target = NSApp
     item.menu = menu
@@ -150,10 +157,34 @@ private func serve(asApp: Bool) throws {
     withExtendedLifetime((source, statusItem)) { app.run() }
 }
 
+private func syncRules() throws -> Int32 {
+    guard let script = Bundle.main.url(forResource: "sync_rules", withExtension: "py"),
+          let rules = Bundle.main.url(forResource: "Karabiner-Elements", withExtension: "json") else {
+        throw ServiceError("请使用 Dog.app 内的程序同步规则")
+    }
+    let env = ProcessInfo.processInfo.environment
+    let folder = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/karabiner")
+    let config = env["DOG_KARABINER_CONFIG"] ?? folder.appendingPathComponent("karabiner.json").path
+    let assets = env["DOG_KARABINER_ASSETS_DIR"] ??
+        folder.appendingPathComponent("assets/complex_modifications").path
+    guard FileManager.default.fileExists(atPath: config) else {
+        throw ServiceError("请先启动一次 Karabiner-Elements，找不到配置：\(config)")
+    }
+    try FileManager.default.createDirectory(atPath: assets, withIntermediateDirectories: true)
+    let process = Process()
+    process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+    process.arguments = ["-I", script.path, rules.path, assets, config, CommandSocket.defaultPath]
+    try process.run()
+    process.waitUntilExit()
+    return process.terminationStatus
+}
+
 private func main() throws -> Int32 {
     let args = CommandLine.arguments.dropFirst()
     let tail = Array(args.dropFirst())
     switch args.first {
+    case "--version" where tail.isEmpty: print(dogVersion)
+    case "sync-rules" where tail.isEmpty: return try syncRules()
     case "window": return runWindowCLI(tail)
     case "brightness": return try runBrightnessCLI(tail)
     case "serve" where tail.isEmpty: try serve(asApp: false)

@@ -925,7 +925,7 @@ struct TilePickerView: View {
                         }
                     }.padding(.horizontal, 8)
                 }
-                .onChange(of: selection.cursor) { _, index in proxy.scrollTo(index) }
+                .onReceive(selection.$cursor.dropFirst()) { index in proxy.scrollTo(index) }
             }
             Divider()
             HStack {

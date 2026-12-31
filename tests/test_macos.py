@@ -252,7 +252,10 @@ class MacOSTests(unittest.TestCase):
             repo = directory / "repo"
             shutil.copytree(ROOT / "src", repo / "src")
             shutil.copytree(ROOT / "Resources", repo / "Resources")
-            for name in ("update.sh", "sync_rules.py", "Karabiner-Elements.json", "Info.plist",
+            shutil.copytree(ROOT / "scripts", repo / "scripts")
+            # Keep the installer test independent of downloads and real framework signing.
+            (repo / "scripts/sparkle.py").write_text("def embed(contents, identity): pass\n")
+            for name in ("VERSION", "update.sh", "sync_rules.py", "Karabiner-Elements.json", "Info.plist",
                          "THIRD_PARTY_NOTICES.md"):
                 shutil.copy2(ROOT / name, repo)
             app = directory / "Applications/Dog.app"
@@ -407,7 +410,7 @@ class MacOSTests(unittest.TestCase):
             self.assertEqual((directory / "status-calls").read_text().splitlines()[-1], str(default_socket))
 
             # Metadata changes must be included in the signed bundle without --force.
-            info["CFBundleVersion"] = "1234"
+            info["CFBundleDisplayName"] = "Dog Test"
             (repo / "Info.plist").write_bytes(plistlib.dumps(info))
             result = update(TEST_FINGERPRINT=other_fingerprint)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

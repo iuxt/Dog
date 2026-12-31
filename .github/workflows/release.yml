@@ -1,0 +1,54 @@
+name: Publish Dog
+
+on:
+  push:
+    branches: ['**']
+    paths: ['VERSION']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: dog-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check version and changelog scripts
+        run: python3 tests/test_release.py
+      - name: Build and sign universal macOS client
+        env:
+          MACOS_CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+        run: |
+          ./scripts/ci-build.sh
+          echo "VERSION=$(./scripts/version.py get)" >> "$GITHUB_ENV"
+      - name: Generate notes and verify Sparkle signatures
+        env:
+          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+        run: ./scripts/release.py
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="v$VERSION"
+          if git rev-parse --verify --quiet "refs/tags/$tag" >/dev/null &&
+             [[ "$(git rev-list -1 "$tag")" != "$GITHUB_SHA" ]]; then
+            echo "::error::Tag $tag belongs to another commit"
+            exit 1
+          fi
+          gh release create "$tag" --target "$GITHUB_SHA" --title "Dog $tag" \
+            --notes-file dist/release.md --latest \
+            "dist/Dog-$VERSION-macOS-universal.dmg" dist/appcast.xml
+          gh release view "$tag" --json tagName,url,assets | jq -e \
+            --arg tag "$tag" --arg dmg "Dog-$VERSION-macOS-universal.dmg" '
+            select(.tagName == $tag and
+                   ([.assets[] | select(.size > 0) | .name] | index($dmg) != null and index("appcast.xml") != null))
+            | {tagName,url,assets:[.assets[].name]}'
