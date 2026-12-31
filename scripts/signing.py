@@ -47,8 +47,6 @@ def verify(path, identity, identifier):
 
 def sign(path, identity, identifier=None):
     command = ["codesign", "--force", "--timestamp=none", "--sign", identity]
-    if os.environ.get("MACOS_SIGN_KEYCHAIN"):
-        command += ["--keychain", os.environ["MACOS_SIGN_KEYCHAIN"]]
     if path.suffix != ".dmg":
         command += ["--options", "runtime"]
     if identifier:

@@ -1,6 +1,7 @@
 name: Publish Dog
 
 on:
+  workflow_dispatch:
   push:
     branches: ['**']
     paths: ['VERSION']
