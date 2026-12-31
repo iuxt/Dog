@@ -1,0 +1,253 @@
+import Foundation
+
+enum FinderAction: String, Codable, CaseIterable, Identifiable {
+    case newFile, terminal, editor, path, name, stem, checksum, visibility, compress, extract, pgp
+
+    var id: Self { self }
+
+    var label: (title: String, icon: String) {
+        switch self {
+        case .newFile: return ("新建文件", "doc.badge.plus")
+        case .terminal: return ("在终端中打开", "terminal")
+        case .editor: return ("在编辑器中打开", "chevron.left.forwardslash.chevron.right")
+        case .path: return ("复制路径", "link")
+        case .name: return ("复制文件名", "doc.on.doc")
+        case .stem: return ("复制文件名（不含扩展名）", "text.alignleft")
+        case .checksum: return ("计算哈希值", "number")
+        case .compress: return ("压缩", "archivebox")
+        case .extract: return ("解压", "arrow.up.bin")
+        case .pgp: return ("OpenPGP", "lock.shield")
+        case .visibility: return ("隐藏与取消隐藏", "eye.slash")
+        }
+    }
+
+    func supports(_ target: FinderTarget) -> Bool {
+        switch self {
+        case .newFile: return target.singleFolder
+        case .terminal: return target.urls.count == 1
+        case .editor, .path: return true
+        case .name, .visibility: return target.selection
+        case .compress:
+            return target.selection && target.urls.allSatisfy { $0.path != "/" }
+        case .extract:
+            return target.selection && target.urls.allSatisfy { !$0.hasDirectoryPath && ArchiveFormat.suffix(for: $0) != nil }
+        case .stem, .checksum, .pgp: return target.selection && !target.urls.contains(where: \.hasDirectoryPath)
+        }
+    }
+
+    func clipboard(_ urls: [URL]) -> String? {
+        switch self {
+        case .path: return urls.map(\.path).joined(separator: "\n")
+        case .name: return urls.map(\.lastPathComponent).joined(separator: "\n")
+        case .stem: return urls.map { $0.deletingPathExtension().lastPathComponent }.joined(separator: "\n")
+        default: return nil
+        }
+    }
+}
+
+struct FinderTarget: Codable {
+    let urls: [URL]
+    let selection: Bool
+    var singleFolder: Bool { urls.count == 1 && urls[0].hasDirectoryPath }
+
+    init?(selection: Bool, selected: [URL], container: URL?) {
+        self.selection = selection
+        if selection {
+            urls = selected
+        } else if let container, container.isFileURL {
+            urls = [URL(fileURLWithPath: container.path, isDirectory: true)]
+        } else { return nil }
+        guard valid else { return nil }
+    }
+
+    var valid: Bool {
+        !urls.isEmpty && (selection || singleFolder) && urls.allSatisfy {
+            $0.isFileURL && $0.path.hasPrefix("/") && !$0.path.contains("\0")
+        }
+    }
+}
+
+enum FinderDigest: String, Codable, CaseIterable {
+    case sha256 = "SHA-256", sha512 = "SHA-512", sha1 = "SHA-1", md5 = "MD5"
+}
+
+enum FinderOperation: Codable, Hashable {
+    case create(UUID), manage, terminal, editor, digest(FinderDigest), hidden(Bool)
+
+    case archive(ArchiveOperation), pgp(PGPAction)
+
+    var action: FinderAction {
+        switch self {
+        case .create, .manage: return .newFile
+        case .terminal: return .terminal
+        case .editor: return .editor
+        case .digest: return .checksum
+        case .hidden: return .visibility
+        case .archive(let operation): return operation.isExtraction ? .extract : .compress
+        case .pgp: return .pgp
+        }
+    }
+}
+
+struct FinderRequest: Codable {
+    let operation: FinderOperation
+    let target: FinderTarget
+}
+
+struct FinderTemplate: Identifiable, Codable, Equatable {
+    var id = UUID()
+    var title: String
+    var filename: String
+    enum Content: String, Codable { case empty, text, imported }
+    var content: Content = .empty
+    var imported: Bool { content == .imported }
+
+    var valid: Bool {
+        !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && Self.validName(filename)
+    }
+
+    static func validName(_ filename: String) -> Bool {
+        !filename.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+        filename != "." && filename != ".." && !filename.contains("/") && !filename.contains("\0")
+    }
+
+    static let defaults = [("纯文本", "txt"), ("Markdown", "md"), ("Shell 脚本", "sh"),
+                           ("Python", "py"), ("JSON", "json"), ("YAML", "yaml")].map {
+        FinderTemplate(title: $0.0, filename: "未命名." + $0.1)
+    }
+}
+
+struct FinderApp: Codable, Equatable {
+    let name: String
+    let identifier: String
+    var path: String? = nil
+
+    static let terminals = [
+        FinderApp(name: "终端", identifier: "com.apple.Terminal"),
+        FinderApp(name: "iTerm2", identifier: "com.googlecode.iterm2"),
+        FinderApp(name: "Ghostty", identifier: "com.mitchellh.ghostty"),
+        FinderApp(name: "Warp", identifier: "dev.warp.Warp-Stable"),
+        FinderApp(name: "WezTerm", identifier: "com.github.wez.wezterm")
+    ]
+    static let editors = [
+        FinderApp(name: "VS Code", identifier: "com.microsoft.VSCode"),
+        FinderApp(name: "Cursor", identifier: "com.todesktop.230313mzl4w4u92"),
+        FinderApp(name: "Zed", identifier: "dev.zed.Zed"),
+        FinderApp(name: "Sublime Text", identifier: "com.sublimetext.4"),
+        FinderApp(name: "文本编辑", identifier: "com.apple.TextEdit")
+    ]
+}
+
+struct FinderConfiguration: Codable {
+    var order = FinderAction.allCases
+    var disabled: Set<FinderAction> = [.checksum, .visibility]
+    var grouped = false
+    var icons = true
+    var terminal = FinderApp.terminals[0]
+    var editor = FinderApp.editors[0]
+    var templates = FinderTemplate.defaults
+
+    func actions(for target: FinderTarget) -> [FinderAction] {
+        order.filter { !disabled.contains($0) && $0.supports(target) }
+    }
+
+    func accepts(_ request: FinderRequest) -> Bool {
+        guard request.target.valid, actions(for: request.target).contains(request.operation.action) else { return false }
+        if case .create(let id) = request.operation { return templates.contains { $0.id == id && $0.valid } }
+        if case .pgp(let action) = request.operation { return action.supports(request.target.urls) }
+        if case .archive(let operation) = request.operation { return operation.isExtraction || ArchiveOperation.shortcuts.contains(operation) }
+        return true
+    }
+}
+
+struct FinderError: LocalizedError {
+    let errorDescription: String?
+    init(_ message: String) { errorDescription = message }
+}
+
+enum PGPAction: String, Codable, CaseIterable {
+    case protect, decrypt, verify
+
+    var title: String {
+        switch self {
+        case .protect: "签名或加密…"
+        case .decrypt: "解密…"
+        case .verify: "验证分离签名…"
+        }
+    }
+
+    func supports(_ urls: [URL]) -> Bool {
+        switch self {
+        case .protect: return true
+        case .decrypt: return urls.allSatisfy { ["pgp", "gpg", "asc"].contains($0.pathExtension.lowercased()) }
+        case .verify: return urls.count == 1 && ["sig", "asc"].contains(urls[0].pathExtension.lowercased())
+        }
+    }
+}
+
+enum ArchiveOperation: String, Sendable, Codable {
+    case compress = "compress"
+    case zip = "compress-zip"
+    case sevenZip = "compress-7z"
+    case tarGzip = "compress-targz"
+    case encryptedZip = "compress-zip-encrypted"
+    case encryptedSevenZip = "compress-7z-encrypted"
+    case dmg = "compress-dmg"
+    case encryptedDmg = "compress-dmg-encrypted"
+    case extract = "extract"
+    case autoExtract = "auto-extract"
+
+    static let shortcuts: [Self] = [.compress, .zip, .sevenZip, .tarGzip, .encryptedZip, .encryptedSevenZip]
+
+    var title: String {
+        switch self {
+        case .compress: "自定义压缩…"
+        case .zip: "压缩为 ZIP"
+        case .sevenZip: "压缩为 7Z"
+        case .tarGzip: "压缩为 TAR.GZ"
+        case .encryptedZip: "压缩为加密 ZIP…"
+        case .encryptedSevenZip: "压缩为加密 7Z…"
+        case .dmg, .encryptedDmg: "创建磁盘映像"
+        case .extract: "解压到同名文件夹"
+        case .autoExtract: "自动解压"
+        }
+    }
+
+    var fileExtension: String {
+        switch self {
+        case .tarGzip: "tar.gz"
+        case .sevenZip, .encryptedSevenZip: "7z"
+        case .dmg, .encryptedDmg: "dmg"
+        default: "zip"
+        }
+    }
+
+    var isEncryptedCompression: Bool { self == .encryptedZip || self == .encryptedSevenZip || self == .encryptedDmg }
+    var isDiskImage: Bool { self == .dmg || self == .encryptedDmg }
+    var isExtraction: Bool { self == .extract || self == .autoExtract }
+}
+
+/// Shared with Finder so extraction is offered only for recognized archives.
+enum ArchiveFormat {
+    static let suffixes = [
+        "tar.gz", "tar.bz2", "tar.xz", "tar.lzma", "tar.Z", "tar",
+        "tgz", "tbz2", "tbz", "txz", "zip.001", "7z.001", "zip", "zipx", "7z", "rar",
+        "jar", "war", "apk", "ipa", "xpi", "cab", "iso", "cpio", "cpgz",
+    ]
+
+    static func suffix(for url: URL) -> String? {
+        let name = url.lastPathComponent.lowercased()
+        return suffixes.first { name.hasSuffix("." + $0.lowercased()) }
+    }
+
+    static func isCompressedTar(_ url: URL) -> Bool {
+        guard let suffix = suffix(for: url) else { return false }
+        return suffix.hasPrefix("tar.") || ["tgz", "tbz2", "tbz", "txz"].contains(suffix)
+    }
+
+    static func extractionName(for url: URL) -> String {
+        guard let suffix = suffix(for: url) else { return url.deletingPathExtension().lastPathComponent }
+        let name = String(url.lastPathComponent.dropLast(suffix.count + 1))
+        return name.isEmpty || name == "." || name == ".." ? "归档" : name
+    }
+}

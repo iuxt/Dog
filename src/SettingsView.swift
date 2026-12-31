@@ -6,12 +6,16 @@ import SwiftUI
 // app-wide pages belong in the first group.
 enum SettingsPage: String, CaseIterable, Identifiable {
     case general = "常规", updates = "软件更新", about = "关于 Dog"
+    case finder = "右键菜单", archive = "压缩与解压", pgp = "OpenPGP"
 
     static let primary: [Self] = [.general, .updates, .about]
     static let tools = allCases.filter { !primary.contains($0) }
     var id: Self { self }
     var icon: (String, Color) {
         switch self {
+        case .finder: return ("cursorarrow.click.2", .teal)
+        case .archive: return ("archivebox.fill", .orange)
+        case .pgp: return ("lock.shield.fill", .purple)
         case .general: return ("gearshape.fill", .gray)
         case .updates: return ("arrow.triangle.2.circlepath", .blue)
         case .about: return ("info.circle", .indigo)
@@ -69,6 +73,9 @@ struct SettingsView: View {
         } detail: {
             Form {
                 switch settings.page {
+                case .finder: FinderSettings(service: settings.finder)
+                case .archive: ArchiveSettings()
+                case .pgp: PGPSettings(home: settings.finder.location.keyring)
                 case .general: general
                 case .updates: softwareUpdates
                 case .about: about

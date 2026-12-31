@@ -45,8 +45,10 @@ def verify(path, identity, identifier):
                    check=True)
 
 
-def sign(path, identity, identifier=None):
+def sign(path, identity, identifier=None, entitlements=None):
     command = ["codesign", "--force", "--timestamp=none", "--sign", identity]
+    if entitlements:
+        command += ["--entitlements", entitlements]
     if path.suffix != ".dmg":
         command += ["--options", "runtime"]
     if identifier:

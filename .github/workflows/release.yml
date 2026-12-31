@@ -34,6 +34,15 @@ jobs:
           fi
           sdkroot="$(xcrun --sdk macosx --show-sdk-path)"
           echo "SDKROOT=$sdkroot" >> "$GITHUB_ENV"
+      - name: Set up Go for OpenPGP
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: Vendor/OpenPGP/go.mod
+          cache-dependency-path: Vendor/OpenPGP/go.sum
+      - name: Test the bundled file tools
+        run: |
+          (cd Vendor/OpenPGP && go test -mod=readonly ./...)
+          python3 tests/test_file_tools.py
       - name: Check version and changelog scripts
         run: python3 tests/test_release.py
       - name: Build and sign universal macOS client

@@ -45,7 +45,8 @@ mkdir -p "$bin_dir" "$assets_dir" "$log_dir" "${identity_file%/*}" "$HOME/Applic
 bin_dir="$(CDPATH= cd -- "$bin_dir" && pwd)"
 cli="$bin_dir/dog"
 binary="$app/$executable"
-sources=("$script_dir"/src/*.swift)
+sources=("$script_dir"/src/*.swift "$script_dir"/src/FinderExtension/*
+         "$script_dir"/src/{Archive,PGP}/*.swift "$script_dir"/Vendor/* "$script_dir"/Vendor/*/*)
 notices="$script_dir/THIRD_PARTY_NOTICES.md"
 temporary_directory="$(mktemp -d "$HOME/Applications/.dog.XXXXXX")"
 staged_app="$temporary_directory/Dog.app"
@@ -94,7 +95,7 @@ if [ -f "$identity_file" ]; then
 fi
 
 # 对完整的应用包验签。只签名从本仓库新编译的程序。
-if [ ! -x "$binary" ] || ! cmp -s "$info" "$app/Contents/Info.plist" ||
+if [ ! -x "$binary" ] || [ ! -x "$app/Contents/PlugIns/DogFinder.appex/Contents/MacOS/DogFinder" ] || ! cmp -s "$info" "$app/Contents/Info.plist" ||
    ! python3 "$script_dir/scripts/signing.py" --verify-app "$app" >/dev/null 2>&1; then
     force_rebuild=true
 fi

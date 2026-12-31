@@ -41,6 +41,9 @@ class SettingsTests(unittest.TestCase):
                 "swiftc", "-target", target, "-warnings-as-errors", "-F", frameworks,
                 "-framework", "Sparkle", "-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks",
                 *sorted((ROOT / "src").glob("Settings*.swift")), ROOT / "src/Updates.swift",
+                *sorted((ROOT / "src").glob("Finder*.swift")),
+                *sorted((ROOT / "src/Archive").glob("*.swift")),
+                *sorted((ROOT / "src/PGP").glob("*.swift")),
                 ROOT / "tests/settings/main.swift", "-o", binary,
             ], check=True)
             subprocess.run(["codesign", "--force", "--sign", "-", app], check=True)

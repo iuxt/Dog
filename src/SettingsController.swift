@@ -14,6 +14,7 @@ extension SMAppService: LoginItem {}
 final class SettingsController: NSObject, NSApplicationDelegate, ObservableObject {
     static let shared = SettingsController(loginItem: SMAppService.mainApp)
     let updates = DogUpdates()
+    let finder: FinderService
     private let loginItem: LoginItem
     private var window: NSWindow?
     private(set) var statusItem: NSStatusItem?
@@ -26,7 +27,8 @@ final class SettingsController: NSObject, NSApplicationDelegate, ObservableObjec
         didSet { statusItem?.isVisible = showMenuBarIcon }
     }
 
-    init(loginItem: LoginItem) {
+    init(loginItem: LoginItem, finderLocation: FinderLocation = .current) {
+        finder = FinderService(location: finderLocation)
         self.loginItem = loginItem
         loginStatus = loginItem.status
         super.init()
@@ -34,6 +36,7 @@ final class SettingsController: NSObject, NSApplicationDelegate, ObservableObjec
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         installMenu()
+        finder.start { [weak self] in self?.show(.finder) }
         // Register once. Removing Dog in System Settings must survive later launches.
         if !didConfigureLoginItem { setLoginEnabled(true) }
 
@@ -51,6 +54,7 @@ final class SettingsController: NSObject, NSApplicationDelegate, ObservableObjec
 
     func applicationDidBecomeActive(_ notification: Notification) {
         refreshLoginStatus()
+        finder.refresh()
     }
 
     var loginEnabled: Bool { loginStatus == .enabled }
@@ -118,6 +122,14 @@ final class SettingsController: NSObject, NSApplicationDelegate, ObservableObjec
         let main = NSMenu()
         main.addItem(NSMenuItem())
         main.items[0].submenu = commands
+        let edit = NSMenu(title: "编辑")
+        for (title, action, key) in [("剪切", "cut:", "x"), ("复制", "copy:", "c"),
+                                     ("粘贴", "paste:", "v"), ("全选", "selectAll:", "a"),
+                                     ("撤销", "undo:", "z"), ("重做", "redo:", "Z")] {
+            edit.addItem(withTitle: title, action: NSSelectorFromString(action), keyEquivalent: key)
+        }
+        main.addItem(NSMenuItem())
+        main.items[1].submenu = edit
         NSApp.mainMenu = main
     }
 

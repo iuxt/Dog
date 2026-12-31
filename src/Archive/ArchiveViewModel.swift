@@ -1,0 +1,242 @@
+import Combine
+import SwiftUI
+
+@MainActor
+final class ArchiveViewModel: ObservableObject {
+    struct Row: Identifiable {
+        let id: Int
+        var request: ArchiveRequest
+        var output: URL?
+        var error: String?
+        var isRunning = false
+        var needsPassword = false
+        var needsConfiguration = false
+    }
+
+    @Published private(set) var rows: [Row]
+    private var pendingRowIndex: Int?
+    var pendingRow: Row? { pendingRowIndex.map { rows[$0] } }
+
+    /// Progress invalidates only the activity view, not the entire batch list.
+    final class Activity: ObservableObject {
+        struct State: Equatable {
+            var progress = ArchiveProgress.Snapshot()
+            var overallFraction: Double?
+        }
+        @Published private(set) var state = State()
+        var isVerifying: Bool { state.progress.isVerifying }
+
+        func update(_ snapshot: ArchiveProgress.Snapshot, completedCount: Int = 0, totalCount: Int = 1,
+                    includesVerification: Bool = false) {
+            let fraction = includesVerification && snapshot.isVerifying
+                ? 0.9 + (snapshot.fraction ?? 0) * 0.1
+                : snapshot.fraction.map { includesVerification ? $0 * 0.9 : $0 }
+            let overall = fraction.map { (Double(completedCount) + $0) / Double(max(1, totalCount)) }
+                ?? (completedCount > 0 ? Double(completedCount) / Double(max(1, totalCount)) : nil)
+            let updated = State(progress: snapshot, overallFraction: overall)
+            if state != updated { state = updated }
+        }
+
+        func update(_ snapshots: [ArchiveProgress.Snapshot], completedCount: Int, totalCount: Int) {
+            let known = snapshots.contains { $0.fraction != nil }
+            let sum = snapshots.reduce(0) { $0 + ($1.fraction ?? 0) }
+            let overall = known || completedCount > 0
+                ? (Double(completedCount) + sum) / Double(max(1, totalCount)) : nil
+            let updated = State(progress: .init(fraction: known ? sum / Double(max(1, snapshots.count)) : nil),
+                                overallFraction: overall)
+            if state != updated { state = updated }
+        }
+    }
+    let activity = Activity()
+    @Published private(set) var isRunning = false
+    private var task: Task<Void, Never>?
+    private var polling: Task<Void, Never>?
+    private var activeProgress: [Int: ArchiveProgress] = [:]
+    private var hasStarted = false
+    private let compressionSettings: ArchiveCompressionSettings
+    private let performArchive: @Sendable (ArchiveRequest, String?, ArchiveCompressionSettings, ArchiveProgress) async throws -> URL
+
+    var shouldCloseAutomatically: Bool {
+        Self.shouldCloseAutomatically(rows: rows, isRunning: isRunning)
+    }
+
+    static func shouldCloseAutomatically(rows: [Row], isRunning: Bool) -> Bool {
+        !isRunning && !rows.isEmpty && rows.allSatisfy {
+            $0.output != nil && $0.error == nil && !$0.isRunning && !$0.needsPassword && !$0.needsConfiguration
+        }
+    }
+
+    init(requests: [ArchiveRequest], compressionSettings: ArchiveCompressionSettings = .load(from: UserDefaults.standard),
+         performArchive: @escaping @Sendable (ArchiveRequest, String?, ArchiveCompressionSettings, ArchiveProgress) async throws -> URL = {
+             try await ArchiveService.perform($0, password: $1, settings: $2, progress: $3)
+         }) {
+        self.compressionSettings = compressionSettings
+        self.performArchive = performArchive
+        rows = requests.enumerated().map {
+            Row(id: $0.offset, request: $0.element,
+                needsPassword: $0.element.operation.isEncryptedCompression,
+                needsConfiguration: $0.element.operation == .compress)
+        }
+        pendingRowIndex = rows.firstIndex { $0.needsConfiguration || $0.needsPassword }
+    }
+
+    private func refreshPendingRow() {
+        pendingRowIndex = rows.firstIndex { $0.needsConfiguration || $0.needsPassword }
+    }
+
+    func start() {
+        guard !hasStarted, !rows.isEmpty else { return }
+        hasStarted = true
+        run(indices: rows.indices.filter { !rows[$0].needsPassword && !rows[$0].needsConfiguration && rows[$0].error == nil })
+    }
+
+    func submitCompression(for index: Int, format: ArchiveCompressionFormat,
+                           level: ArchiveCompressionLevel, password: String?,
+                           volumeSize: UInt64? = nil, solid: Bool? = nil, verifyAfterCompression: Bool = false,
+                           excludeMacResourceFiles: Bool? = nil,
+                           separately: Bool = false, encryptFileNames: Bool = true,
+                           windowsSelfExtracting: Bool = false, diskImageFormat: ArchiveDiskImageFormat = .lzfse,
+                           volumeName: String = "") {
+        guard !isRunning, rows.indices.contains(index), rows[index].needsConfiguration else { return }
+        // Never silently discard a requested password for an unsupported format.
+        guard format.supportsPassword || password == nil else {
+            rows[index].error = ArchiveError.encryptionNotSupported.localizedDescription
+            return
+        }
+        if let volumeSize, volumeSize == 0 || volumeSize > Int64.max {
+            rows[index].error = ArchiveError.invalidVolumeSize.localizedDescription
+            return
+        }
+        guard format.supportsVolumes || volumeSize == nil else {
+            rows[index].error = ArchiveError.splittingNotSupported.localizedDescription
+            return
+        }
+        guard format == .sevenZip || solid == nil else {
+            rows[index].error = ArchiveError.solidNotSupported.localizedDescription
+            return
+        }
+        guard !windowsSelfExtracting || (format == .sevenZip && volumeSize == nil) else {
+            rows[index].error = "Windows 自解压文件仅支持不分卷的 7Z 格式。"
+            return
+        }
+        let original = rows[index].request
+        let groups = separately ? original.urls.map { [$0] } : [original.urls]
+        let requests = groups.map { urls in
+            ArchiveRequest(operation: format.operation(encrypted: password != nil), urls: urls,
+                           compressionLevel: level, volumeSize: volumeSize, solid: solid,
+                           verifyAfterCompression: verifyAfterCompression,
+                           excludeMacResourceFiles: format == .dmg ? nil : excludeMacResourceFiles,
+                           encryptFileNames: encryptFileNames,
+                           windowsSelfExtracting: windowsSelfExtracting, diskImageFormat: diskImageFormat,
+                           volumeName: volumeName)
+        }
+        guard let request = requests.first else { return }
+        let newIndices = Array(rows.count..<(rows.count + requests.count - 1))
+        run(indices: [index] + newIndices, password: password) {
+            self.rows[index].request = request
+            self.rows[index].error = nil
+            self.rows[index].needsConfiguration = false
+            for (id, request) in zip(newIndices, requests.dropFirst()) {
+                self.rows.append(Row(id: id, request: request))
+            }
+            self.refreshPendingRow()
+        }
+    }
+
+    func submitPassword(for index: Int, password: String) {
+        guard !isRunning, rows.indices.contains(index), rows[index].needsPassword else { return }
+        run(indices: [index], password: password) {
+            self.rows[index].error = nil
+            self.rows[index].needsPassword = false
+            self.refreshPendingRow()
+        }
+    }
+
+    private func run(indices: [Int], password: String? = nil, prepare: () -> Void = {}) {
+        guard !indices.isEmpty, !isRunning else { return }
+        isRunning = true
+        prepare()
+        task = Task { [weak self] in
+            guard let self else { return }
+            self.polling = Task { [weak self] in
+                while !Task.isCancelled {
+                    self?.updateActivity()
+                    do { try await Task.sleep(for: .milliseconds(150)) } catch { break }
+                }
+            }
+            let limit = indices.allSatisfy {
+                let request = self.rows[$0].request
+                return request.operation.isExtraction
+            } ? 2 : 1
+            await withTaskGroup(of: Void.self) { group in
+                var pending = indices.makeIterator()
+                for _ in 0..<min(limit, indices.count) {
+                    guard !Task.isCancelled, let index = pending.next() else { break }
+                    group.addTask { await self.runRow(index, password: password) }
+                }
+                while await group.next() != nil {
+                    guard !Task.isCancelled, let index = pending.next() else { continue }
+                    group.addTask { await self.runRow(index, password: password) }
+                }
+            }
+            self.polling?.cancel()
+            self.polling = nil
+            self.updateActivity()
+            self.isRunning = false
+            self.task = nil
+        }
+    }
+
+    private func runRow(_ index: Int, password: String?) async {
+        guard !Task.isCancelled else { return }
+        let progress = ArchiveProgress()
+        activeProgress[index] = progress
+        rows[index].isRunning = true
+        updateActivity()
+        defer {
+            rows[index].isRunning = false
+            activeProgress[index] = nil
+            refreshPendingRow()
+            updateActivity()
+        }
+        do {
+            rows[index].output = try await performArchive(rows[index].request, password, compressionSettings, progress)
+        } catch is CancellationError {
+            rows[index].error = "已取消"
+        } catch let error as ArchiveError {
+            switch error {
+            case .passwordRequired, .incorrectPassword, .invalidPassword, .invalidZIPPassword:
+                rows[index].needsPassword = true
+            default: break
+            }
+            rows[index].error = error.localizedDescription
+        } catch {
+            rows[index].error = error.localizedDescription
+        }
+    }
+
+    private func updateActivity() {
+        let completed = rows.filter { !$0.isRunning && ($0.output != nil || ($0.error != nil && !$0.needsPassword)) }.count
+        if activeProgress.count == 1, let (index, progress) = activeProgress.first {
+            let request = rows[index].request
+            activity.update(progress.snapshot, completedCount: completed, totalCount: rows.count,
+                            includesVerification: !request.operation.isExtraction
+                                && request.verifyAfterCompression)
+        } else {
+            activity.update(activeProgress.values.map(\.snapshot), completedCount: completed, totalCount: rows.count)
+        }
+    }
+
+    func cancel() {
+        hasStarted = true
+        task?.cancel()
+        for progress in activeProgress.values { progress.cancel() }
+        for index in rows.indices where rows[index].output == nil && (rows[index].error == nil || rows[index].needsPassword || rows[index].needsConfiguration) {
+            rows[index].error = "已取消"
+            rows[index].needsPassword = false
+            rows[index].needsConfiguration = false
+        }
+        refreshPendingRow()
+        // Keep isRunning until the worker exits and cleans its staging folder.
+    }
+}

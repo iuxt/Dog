@@ -28,10 +28,18 @@ MainActor.assumeIsolated {
     let app = NSApplication.shared
     app.setActivationPolicy(.accessory)
     let login = TestLoginItem()
-    let settings = SettingsController(loginItem: login)
+    let temp = URL(fileURLWithPath: "/tmp", isDirectory: true).appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: temp) }
+    let location = FinderLocation(root: temp)
+    let settings = SettingsController(loginItem: login, finderLocation: location)
     app.delegate = settings
     defer { defaults.removePersistentDomain(forName: domain) }
     settings.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
+    precondition(settings.finder.issue == nil)
+    settings.finder.change { $0.grouped = true; $0.order.reverse() }
+    let saved = try! location.load()
+    precondition(saved.grouped && saved.order == FinderAction.allCases.reversed())
+    settings.finder.change { $0.grouped = false; $0.order.reverse() }
     precondition(settings.loginEnabled && login.registrations == 1)
     precondition(settings.statusItem?.isVisible == true)
     precondition(SettingsArtwork.lake != nil && SettingsArtwork.menuIcon != nil)
@@ -108,6 +116,23 @@ MainActor.assumeIsolated {
     _ = settings.applicationShouldHandleReopen(app, hasVisibleWindows: false)
     precondition(settings.page == .general)
     let window = app.windows.first { $0.isVisible && $0.styleMask.contains(.closable) }!
+    precondition(SettingsPage.tools == [.finder, .archive, .pgp])
+    for page in [SettingsPage.archive, .pgp] {
+        settings.page = page
+        RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+        window.contentView?.layoutSubtreeIfNeeded()
+        precondition(settings.page == page)
+    }
+    settings.page = .finder
+    RunLoop.main.run(until: Date().addingTimeInterval(0.25))
+    window.contentView?.layoutSubtreeIfNeeded()
+    precondition(settings.page == .finder)
+    settings.finder.showTemplates = true
+    RunLoop.main.run(until: Date().addingTimeInterval(0.5))
+    guard window.attachedSheet != nil else { fatalError("template manager did not open") }
+    settings.finder.showTemplates = false
+    RunLoop.main.run(until: Date().addingTimeInterval(0.5))
+    precondition(window.attachedSheet == nil)
     settings.page = .about
     window.close()
     _ = settings.applicationShouldHandleReopen(app, hasVisibleWindows: false)

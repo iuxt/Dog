@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 
+import file_tools
 import signing
 import sparkle
 
@@ -19,6 +20,52 @@ VERSION = ROOT / "scripts/version.py"
 
 def run(*args):
     subprocess.run(args, check=True, cwd=ROOT)
+
+
+def compile_swift(binary, architectures, minimum, args):
+    with tempfile.TemporaryDirectory() as tmp:
+        slices = []
+        for arch in architectures:
+            target = f"{arch}-apple-macosx{minimum}"
+            output = Path(tmp) / f"{binary.name}-{arch}"
+            run("swiftc", "-O", "-whole-module-optimization", "-target", target,
+                "-module-name", binary.name, *args, "-o", output)
+            slices.append(output)
+        if len(slices) == 1:
+            shutil.copy(slices[0], binary)
+        else:
+            run("lipo", "-create", *slices, "-output", binary)
+            actual = subprocess.check_output(["lipo", "-archs", binary], text=True).split()
+            if set(actual) != set(architectures):
+                raise ValueError("Dog 缺少所需架构")
+
+
+def build_finder(contents, metadata, architectures, identity):
+    source = ROOT / "src/FinderExtension"
+    plugin = contents / "PlugIns/DogFinder.appex"
+    binary = plugin / "Contents/MacOS/DogFinder"
+    binary.parent.mkdir(parents=True)
+    info = {key: metadata[key] for key in (
+        "CFBundleVersion", "CFBundleShortVersionString", "LSMinimumSystemVersion")}
+    info.update({
+        "CFBundleIdentifier": "iuxt.dog.finder",
+        "CFBundleExecutable": binary.name,
+        "CFBundleName": "DogFinder",
+        "CFBundleDisplayName": "Dog",
+        "CFBundlePackageType": "XPC!",
+        "LSUIElement": True,
+        "NSExtension": {
+            "NSExtensionPointIdentifier": "com.apple.FinderSync",
+            "NSExtensionPrincipalClass": "DogFinder.DogFinder",
+            "NSExtensionAttributes": {},
+        },
+    })
+    (plugin / "Contents/Info.plist").write_bytes(plistlib.dumps(info))
+    compile_swift(binary, architectures, info["LSMinimumSystemVersion"], [
+        "-application-extension", "-DFINDER_EXTENSION", "-Xlinker", "-e", "-Xlinker", "_NSExtensionMain",
+        ROOT / "src/FinderMenu.swift", ROOT / "src/FinderIPC.swift", source / "FinderSync.swift",
+    ])
+    signing.sign(plugin, identity, info["CFBundleIdentifier"], source / "Finder.entitlements")
 
 
 def build_app(app, info, architectures, identity):
@@ -44,25 +91,17 @@ def build_app(app, info, architectures, identity):
     else:
         shutil.copy(ROOT / "Resources/AppIcon.icns", resources)
     sparkle.embed(contents, identity)
-    with tempfile.TemporaryDirectory() as tmp:
-        slices = []
-        for arch in architectures:
-            target = f"{arch}-apple-macosx{minimum}"
-            output = Path(tmp) / f"Dog-{arch}"
-            run("swiftc", "-O", "-whole-module-optimization", "-target", target,
-                "-module-name", "Dog", *sorted((ROOT / "src").glob("*.swift")),
-                "-F", contents / "Frameworks", "-framework", "Sparkle",
-                "-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks",
-                "-Xlinker", "-sectcreate", "-Xlinker", "__TEXT", "-Xlinker", "__notices",
-                "-Xlinker", ROOT / "THIRD_PARTY_NOTICES.md", "-o", output)
-            slices.append(output)
-        if len(slices) == 1:
-            shutil.copy(slices[0], binary)
-        else:
-            run("lipo", "-create", *slices, "-output", binary)
-            actual = subprocess.check_output(["lipo", "-archs", binary], text=True).split()
-            if set(actual) != set(architectures):
-                raise ValueError("Dog 缺少所需架构")
+    file_tools.embed(contents, architectures, minimum, identity)
+    build_finder(contents, metadata, architectures, identity)
+    compile_swift(binary, architectures, minimum, [
+        *sorted((ROOT / "src").glob("*.swift")),
+        *sorted((ROOT / "src/Archive").glob("*.swift")),
+        *sorted((ROOT / "src/PGP").glob("*.swift")),
+        "-F", contents / "Frameworks", "-framework", "Sparkle",
+        "-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks",
+        "-Xlinker", "-sectcreate", "-Xlinker", "__TEXT", "-Xlinker", "__notices",
+        "-Xlinker", ROOT / "THIRD_PARTY_NOTICES.md",
+    ])
     signing.sign(app, identity, "iuxt.dog")
 
 

@@ -32,11 +32,20 @@ def mock_install_tools(shims):
         marker = "# " + fingerprint + "\n"
         target = Path(args[-1])
         executable = target / "Contents/MacOS/Dog"
+        is_plugin = target.suffix == ".appex"
+        identifier = "iuxt.dog.finder" if is_plugin else "iuxt.dog"
+        if is_plugin:
+            executable = target / "Contents/MacOS/DogFinder"
         running = home / "app-running"
         if tool == "codesign":
-            assert target.suffix == ".app" and (target / "Contents/Info.plist").is_file()
+            assert target.suffix in (".app", ".appex") and (target / "Contents/Info.plist").is_file()
             assert executable.is_file()
-            assert (target / "Contents/Resources/AppIcon.icns").is_file()
+            if is_plugin:
+                if "--verify" not in args:
+                    assert Path(args[args.index("--entitlements") + 1]).name == "Finder.entitlements"
+            else:
+                assert (target / "Contents/Resources/AppIcon.icns").is_file()
+                assert (target / "Contents/PlugIns/DogFinder.appex/Contents/MacOS/DogFinder").read_text().endswith(marker)
         if tool == "swiftc":
             action = "compile"
             shutil.copy(home / "status-stub", args[args.index("-o") + 1])
@@ -54,14 +63,14 @@ def mock_install_tools(shims):
         elif "--verify" in args:
             action = "verify"
             assert "--strict" in args
-            requirement = 'identifier "iuxt.dog" and anchor apple generic'
+            requirement = f'identifier "{identifier}" and anchor apple generic'
             assert f'-R={requirement} and certificate leaf = H"{fingerprint}"' in args
             if not executable.read_text().endswith(marker):
                 sys.exit(1)
         else:
             action = "sign"
             assert "--force" in args and "--timestamp=none" in args
-            for key, value in [("--options", "runtime"), ("--identifier", "iuxt.dog"),
+            for key, value in [("--options", "runtime"), ("--identifier", identifier),
                                ("--sign", fingerprint)]:
                 assert args[args.index(key) + 1] == value
             with executable.open("a") as output:
@@ -242,6 +251,21 @@ class MacOSTests(unittest.TestCase):
         self.assertEqual(shell_commands[0][0], "escape")
         self.assertIn("Library/Logs/Dog/caps-lock-toggle.log", shell_commands[0][1])
 
+    def test_finder_menu(self):
+        with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+            target = Path(directory).resolve() / "finder-tests"
+            subprocess.run(["swiftc", "-warnings-as-errors", ROOT / "src/FinderMenu.swift",
+                            ROOT / "src/FinderFiles.swift", ROOT / "src/FinderIPC.swift",
+                            ROOT / "tests/finder/main.swift", "-o", target], check=True)
+            subprocess.run(["codesign", "--force", "--sign", "-", target], check=True)
+            subprocess.run([target, target.parent], timeout=15, check=True)
+            subprocess.run(["swiftc", "-warnings-as-errors", "-application-extension",
+                            "-DFINDER_EXTENSION", "-module-name", "DogFinder",
+                            "-Xlinker", "-e", "-Xlinker", "_NSExtensionMain",
+                            ROOT / "src/FinderMenu.swift", ROOT / "src/FinderIPC.swift",
+                            ROOT / "src/FinderExtension/FinderSync.swift",
+                            "-o", target.parent / "DogFinder"], check=True)
+
     def test_update_restarts_app_and_preserves_rules(self):
         import plistlib
         import shutil
@@ -254,6 +278,7 @@ class MacOSTests(unittest.TestCase):
             shutil.copytree(ROOT / "Resources", repo / "Resources")
             shutil.copytree(ROOT / "scripts", repo / "scripts")
             # Keep the installer test independent of downloads and real framework signing.
+            (repo / "scripts/file_tools.py").write_text("def embed(*args): pass\n")
             (repo / "scripts/sparkle.py").write_text("def embed(contents, identity): pass\n")
             for name in ("VERSION", "update.sh", "sync_rules.py", "Karabiner-Elements.json", "Info.plist",
                          "THIRD_PARTY_NOTICES.md"):
@@ -310,13 +335,14 @@ class MacOSTests(unittest.TestCase):
                 return self.run_command([repo / "update.sh", *args], env=dict(env, **overrides), cwd=directory)
 
             # Failed identity selection, signing or shutdown must leave the existing executable intact.
-            rebuild = ["compile", "sign", "verify"]
+            plugin = ["compile", "sign", "verify"]
+            rebuild = plugin + ["compile", "sign", "verify"]
             restart = ["stop", "open"]
             for failure, selector, expected in [
                 ("missing", None, []),
                 ("ambiguous", None, []),
                 ("sign", name, ["compile", "sign"]),
-                ("verify", fingerprint, rebuild),
+                ("verify", fingerprint, plugin),
                 ("stop", fingerprint, rebuild + ["stop"]),
             ]:
                 with self.subTest(failure=failure):
@@ -352,6 +378,10 @@ class MacOSTests(unittest.TestCase):
                 self.assertTrue(executable.read_text().endswith(f"# {fingerprint}\n"))
                 info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
                 self.assertEqual(info["CFBundleIdentifier"], "iuxt.dog")
+                extension = plistlib.loads((app / "Contents/PlugIns/DogFinder.appex/Contents/Info.plist").read_bytes())
+                self.assertEqual(extension["CFBundleIdentifier"], "iuxt.dog.finder")
+                self.assertEqual(extension["CFBundleVersion"], info["CFBundleVersion"])
+                self.assertEqual(extension["NSExtension"]["NSExtensionPointIdentifier"], "com.apple.FinderSync")
                 self.assertEqual(info["CFBundleExecutable"], executable.name)
                 self.assertEqual(info["CFBundleName"], "Dog")
                 self.assertEqual(info["CFBundleDisplayName"], "Dog")
