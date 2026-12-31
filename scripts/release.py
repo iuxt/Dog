@@ -22,6 +22,14 @@ def git(*args):
     return subprocess.check_output(["git", *args], cwd=ROOT, encoding="utf-8").rstrip("\n")
 
 
+def should_mark_latest(version, published_tags):
+    def numeric(tag):
+        return tuple(map(int, tag.lstrip("v").split(".")))
+
+    current = numeric(version)
+    return all(current > numeric(tag) for tag in published_tags if STABLE.fullmatch(tag))
+
+
 def previous_tag(version):
     tags = [tag for tag in git("tag", "--merged", "HEAD").splitlines()
             if STABLE.fullmatch(tag) and tag not in (version, "v" + version)]
@@ -84,12 +92,16 @@ def sign(version, body, key):
 def main():
     key = os.environ.pop("SPARKLE_PRIVATE_KEY", "").strip().encode()
     version = subprocess.check_output([ROOT / "scripts/version.py", "get"], text=True).strip()
+    if sys.argv[1:] == ["--latest-flag"]:
+        latest = should_mark_latest(version, sys.stdin.read().splitlines())
+        print("--latest=true" if latest else "--latest=false")
+        return
     body = notes(version)
     if sys.argv[1:] == ["--notes-only"]:
         print(body, end="")
         return
     if sys.argv[1:]:
-        sys.exit("用法：scripts/release.py [--notes-only]")
+        sys.exit("用法：scripts/release.py [--notes-only | --latest-flag]")
     if not key:
         sys.exit("缺少 SPARKLE_PRIVATE_KEY，已停止发布")
     sign(version, body, key)

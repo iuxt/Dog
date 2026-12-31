@@ -15,6 +15,10 @@ final class SettingsController: NSObject, NSApplicationDelegate, ObservableObjec
     static let shared = SettingsController(loginItem: SMAppService.mainApp)
     let updates = DogUpdates()
     let finder: FinderService
+    let pgpKeys: PGPKeyManager
+    let archiveAssociations = FileAssociationModel(AssociatedFormat.archives)
+    let pgpAssociations = FileAssociationModel(AssociatedFormat.pgp)
+    private var openedDocument = false
     private let loginItem: LoginItem
     private var window: NSWindow?
     private(set) var statusItem: NSStatusItem?
@@ -29,6 +33,7 @@ final class SettingsController: NSObject, NSApplicationDelegate, ObservableObjec
 
     init(loginItem: LoginItem, finderLocation: FinderLocation = .current) {
         finder = FinderService(location: finderLocation)
+        pgpKeys = PGPKeyManager(home: finderLocation.keyring)
         self.loginItem = loginItem
         loginStatus = loginItem.status
         super.init()
@@ -43,8 +48,50 @@ final class SettingsController: NSObject, NSApplicationDelegate, ObservableObjec
         let event = NSAppleEventManager.shared().currentAppleEvent
         let source = event?.paramDescriptor(forKeyword: AEKeyword(keyAEPropData))?.enumCodeValue
         if !showMenuBarIcon && source != keyAELaunchedAsLogInItem && source != keyAELaunchedAsServiceItem {
-            openSettings()
+            // Launch Services may deliver the open event just after launch.
+            DispatchQueue.main.async { [weak self] in
+                if let self, !self.openedDocument { self.openSettings() }
+            }
         }
+    }
+
+    func application(_ application: NSApplication, open urls: [URL]) {
+        openedDocument = true
+        var messages: [URL] = []
+        var unsupported: [String] = []
+        for url in urls {
+            guard url.isFileURL, !url.hasDirectoryPath else {
+                unsupported.append(url.lastPathComponent)
+                continue
+            }
+            if PGPAction.decrypt.supports([url]) {
+                messages.append(url)
+            } else if ArchiveFormat.suffix(for: url) != nil {
+                FileTools.browse(url)
+            } else {
+                unsupported.append(url.lastPathComponent)
+            }
+        }
+        if !messages.isEmpty { FileTools.pgp(.decrypt, urls: messages) }
+        if !unsupported.isEmpty {
+            finder.report(FinderError("请选择支持的压缩包或 OpenPGP 加密文件。\n" + unsupported.joined(separator: "\n")))
+        }
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        // Keep an external quit event (logout, installer) pending for its caller.
+        // A local terminate() can run inside a main-queue block. AppKit's nested
+        // termination loop would then prevent our main-actor tasks from finishing.
+        let external = NSAppleEventManager.shared().currentAppleEvent?.eventID == kAEQuitApplication
+        let waiting = FileToolTasks.shared.cancelForTermination {
+            if external {
+                sender.reply(toApplicationShouldTerminate: true)
+            } else {
+                sender.terminate(nil)
+            }
+        }
+        guard waiting else { return .terminateNow }
+        return external ? .terminateLater : .terminateCancel
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -102,6 +149,14 @@ final class SettingsController: NSObject, NSApplicationDelegate, ObservableObjec
         let menu = NSMenu(title: "Dog")
         menu.addItem(withTitle: "关于 Dog", action: #selector(openAbout), keyEquivalent: "").target = self
         menu.addItem(.separator())
+        menu.addItem(withTitle: "打开压缩包…", action: #selector(openArchive), keyEquivalent: "o").target = self
+        menu.addItem(withTitle: "压缩文件或文件夹…", action: #selector(compress), keyEquivalent: "").target = self
+        menu.addItem(withTitle: "自动解压…", action: #selector(extract), keyEquivalent: "").target = self
+        menu.addItem(.separator())
+        menu.addItem(withTitle: "OpenPGP 签名或加密…", action: #selector(protect), keyEquivalent: "").target = self
+        menu.addItem(withTitle: "OpenPGP 解密…", action: #selector(decrypt), keyEquivalent: "").target = self
+        menu.addItem(withTitle: "验证分离签名…", action: #selector(verify), keyEquivalent: "").target = self
+        menu.addItem(.separator())
         menu.addItem(withTitle: "设置…", action: #selector(openSettings), keyEquivalent: ",").target = self
         updates.notesItem.target = self
         updates.notesItem.action = #selector(openUpdates)
@@ -116,6 +171,7 @@ final class SettingsController: NSObject, NSApplicationDelegate, ObservableObjec
         // An accessory app has no default main menu to handle key equivalents.
         let commands = NSMenu(title: "Dog")
         commands.addItem(withTitle: "设置…", action: #selector(openSettings), keyEquivalent: ",").target = self
+        commands.addItem(withTitle: "打开压缩包…", action: #selector(openArchive), keyEquivalent: "o").target = self
         commands.addItem(withTitle: "关闭窗口", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
         commands.addItem(withTitle: "退出 Dog", action: #selector(NSApplication.terminate(_:)),
                          keyEquivalent: "q").target = NSApp
@@ -132,6 +188,13 @@ final class SettingsController: NSObject, NSApplicationDelegate, ObservableObjec
         main.items[1].submenu = edit
         NSApp.mainMenu = main
     }
+
+    @objc private func openArchive() { FileTools.chooseArchive(.browse) }
+    @objc private func compress() { FileTools.chooseArchive(.compress) }
+    @objc private func extract() { FileTools.chooseArchive(.autoExtract) }
+    @objc private func protect() { FileTools.choosePGP(.protect) }
+    @objc private func decrypt() { FileTools.choosePGP(.decrypt) }
+    @objc private func verify() { FileTools.choosePGP(.verify) }
 
     @objc func openSettings() { show(.general) }
     @objc private func openAbout() { show(.about) }

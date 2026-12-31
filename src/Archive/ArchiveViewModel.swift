@@ -73,9 +73,9 @@ final class ArchiveViewModel: ObservableObject {
         self.compressionSettings = compressionSettings
         self.performArchive = performArchive
         rows = requests.enumerated().map {
-            Row(id: $0.offset, request: $0.element,
-                needsPassword: $0.element.operation.isEncryptedCompression,
-                needsConfiguration: $0.element.operation == .compress)
+            Row(id: $0.offset, request: $0.element, error: $0.element.error,
+                needsPassword: $0.element.operation.isEncryptedCompression && $0.element.error == nil,
+                needsConfiguration: $0.element.operation == .compress && $0.element.error == nil)
         }
         pendingRowIndex = rows.firstIndex { $0.needsConfiguration || $0.needsPassword }
     }
@@ -90,14 +90,39 @@ final class ArchiveViewModel: ObservableObject {
         run(indices: rows.indices.filter { !rows[$0].needsPassword && !rows[$0].needsConfiguration && rows[$0].error == nil })
     }
 
+    @Published private(set) var preparingDeletion = false
+    private var deletionPlans: [ArchiveDeletionPlan]?
+
+    func prepareDeletion(for index: Int, separately: Bool) async -> Bool {
+        guard !preparingDeletion, !isRunning, pendingRow?.id == index, rows[index].needsConfiguration else { return false }
+        preparingDeletion = true
+        defer { preparingDeletion = false }
+        deletionPlans = nil
+        let urls = rows[index].request.urls
+        do {
+            var plans: [ArchiveDeletionPlan] = []
+            for group in separately ? urls.map({ [$0] }) : [urls] {
+                let plan = ArchiveDeletionPlan()
+                try await plan.prepare(group, extracting: false)
+                plans.append(plan)
+            }
+            guard pendingRow?.id == index, !Task.isCancelled else { return false }
+            deletionPlans = plans
+            return true
+        } catch {
+            rows[index].error = error.localizedDescription
+            return false
+        }
+    }
+
     func submitCompression(for index: Int, format: ArchiveCompressionFormat,
                            level: ArchiveCompressionLevel, password: String?,
                            volumeSize: UInt64? = nil, solid: Bool? = nil, verifyAfterCompression: Bool = false,
-                           excludeMacResourceFiles: Bool? = nil,
-                           separately: Bool = false, encryptFileNames: Bool = true,
+                           excludeMacResourceFiles: Bool? = nil, deletesSourcesAfterSuccess: Bool = false,
+                           separately: Bool = false, zipUsesAES256: Bool = true, encryptFileNames: Bool = true,
                            windowsSelfExtracting: Bool = false, diskImageFormat: ArchiveDiskImageFormat = .lzfse,
                            volumeName: String = "") {
-        guard !isRunning, rows.indices.contains(index), rows[index].needsConfiguration else { return }
+        guard !isRunning, !preparingDeletion, rows.indices.contains(index), rows[index].needsConfiguration else { return }
         // Never silently discard a requested password for an unsupported format.
         guard format.supportsPassword || password == nil else {
             rows[index].error = ArchiveError.encryptionNotSupported.localizedDescription
@@ -121,14 +146,21 @@ final class ArchiveViewModel: ObservableObject {
         }
         let original = rows[index].request
         let groups = separately ? original.urls.map { [$0] } : [original.urls]
-        let requests = groups.map { urls in
+        let plans = deletesSourcesAfterSuccess ? deletionPlans : nil
+        deletionPlans = nil
+        guard !deletesSourcesAfterSuccess || plans?.count == groups.count else {
+            rows[index].error = ArchiveSourceSnapshot.Failure.changed.localizedDescription
+            return
+        }
+        let requests = groups.enumerated().map { offset, urls in
             ArchiveRequest(operation: format.operation(encrypted: password != nil), urls: urls,
                            compressionLevel: level, volumeSize: volumeSize, solid: solid,
                            verifyAfterCompression: verifyAfterCompression,
+                           deletesSourcesAfterSuccess: deletesSourcesAfterSuccess,
                            excludeMacResourceFiles: format == .dmg ? nil : excludeMacResourceFiles,
-                           encryptFileNames: encryptFileNames,
+                           zipUsesAES256: zipUsesAES256, encryptFileNames: encryptFileNames,
                            windowsSelfExtracting: windowsSelfExtracting, diskImageFormat: diskImageFormat,
-                           volumeName: volumeName)
+                           volumeName: volumeName, deletionPlan: plans?[offset] ?? ArchiveDeletionPlan())
         }
         guard let request = requests.first else { return }
         let newIndices = Array(rows.count..<(rows.count + requests.count - 1))
@@ -156,7 +188,7 @@ final class ArchiveViewModel: ObservableObject {
         guard !indices.isEmpty, !isRunning else { return }
         isRunning = true
         prepare()
-        task = Task { [weak self] in
+        task = FileToolTasks.shared.start { [weak self] in
             guard let self else { return }
             self.polling = Task { [weak self] in
                 while !Task.isCancelled {
@@ -166,7 +198,7 @@ final class ArchiveViewModel: ObservableObject {
             }
             let limit = indices.allSatisfy {
                 let request = self.rows[$0].request
-                return request.operation.isExtraction
+                return request.operation.isExtraction && !request.deletesOriginals
             } ? 2 : 1
             await withTaskGroup(of: Void.self) { group in
                 var pending = indices.makeIterator()
@@ -205,6 +237,8 @@ final class ArchiveViewModel: ObservableObject {
             rows[index].error = "已取消"
         } catch let error as ArchiveError {
             switch error {
+            case .sourceDeletionFailed(let output, _):
+                rows[index].output = output
             case .passwordRequired, .incorrectPassword, .invalidPassword, .invalidZIPPassword:
                 rows[index].needsPassword = true
             default: break
@@ -220,8 +254,7 @@ final class ArchiveViewModel: ObservableObject {
         if activeProgress.count == 1, let (index, progress) = activeProgress.first {
             let request = rows[index].request
             activity.update(progress.snapshot, completedCount: completed, totalCount: rows.count,
-                            includesVerification: !request.operation.isExtraction
-                                && request.verifyAfterCompression)
+                            includesVerification: request.requiresVerification)
         } else {
             activity.update(activeProgress.values.map(\.snapshot), completedCount: completed, totalCount: rows.count)
         }
@@ -229,6 +262,7 @@ final class ArchiveViewModel: ObservableObject {
 
     func cancel() {
         hasStarted = true
+        deletionPlans = nil
         task?.cancel()
         for progress in activeProgress.values { progress.cancel() }
         for index in rows.indices where rows[index].output == nil && (rows[index].error == nil || rows[index].needsPassword || rows[index].needsConfiguration) {

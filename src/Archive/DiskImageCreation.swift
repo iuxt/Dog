@@ -60,12 +60,39 @@ extension ArchiveService {
         arguments.append(result.path)
         try run(executable: URL(fileURLWithPath: "/usr/bin/hdiutil"), arguments: arguments,
                 directory: parent, password: password, progress: progress, passwordTerminator: "\0")
-        if request.verifyAfterCompression {
-            try verifyArchive(at: result, operation: request.operation, password: password, progress: progress)
+        return result
+    }
+
+    /// Check the read-only image itself since the staged payload may not match its contents.
+    static func diskImageEntries(_ image: URL, password: String?, progress: ArchiveProgress) throws -> [ArchiveEntry] {
+        let staging = image.deletingLastPathComponent()
+        let mount = staging.appendingPathComponent("mounted", isDirectory: true)
+        let tool = URL(fileURLWithPath: "/usr/bin/hdiutil")
+        try FileManager.default.createDirectory(at: mount, withIntermediateDirectories: false)
+        var needsDetach = true
+        defer {
+            // Use separate progress so cancellation cannot interrupt cleanup.
+            if needsDetach {
+                try? run(executable: tool, arguments: ["detach", "-force", mount.path],
+                         directory: staging, password: nil, progress: ArchiveProgress())
+            }
         }
-        let published = try publish(request, result: result, name: name, extension: ".dmg",
-                                    in: parent, password: password, progress: progress)
-        progress.complete()
-        return published
+        var attach = ["attach", image.path, "-readonly", "-nobrowse", "-mountpoint", mount.path]
+        if password != nil { attach.append("-stdinpass") }
+        try run(executable: tool, arguments: attach, directory: staging, password: password,
+                progress: progress, passwordTerminator: "\0")
+        let tree = try FileDeletionSnapshot([mount], maximumCount: 100_001, maximumPathBytes: 32 * 1_024 * 1_024)
+        let prefix = mount.path + "/"
+        var entries: [ArchiveEntry] = []
+        for (url, info) in tree.nodes where url != mount {
+            try Task.checkCancellation()
+            guard url.path.hasPrefix(prefix) else { throw ArchiveSourceSnapshot.Failure.notArchived }
+            entries.append(ArchiveEntry(path: String(url.path.dropFirst(prefix.count)), size: info.size,
+                                        isDirectory: info.isDirectory, isLink: info.isLink))
+        }
+        try run(executable: tool, arguments: ["detach", mount.path],
+                directory: staging, password: nil, progress: ArchiveProgress())
+        needsDetach = false
+        return entries
     }
 }

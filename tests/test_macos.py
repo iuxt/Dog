@@ -154,6 +154,29 @@ class MacOSTests(unittest.TestCase):
                         worker.wait(timeout=3)
             self.assertNotEqual(self.run_command([self.program, 'status'], env=env).returncode, 0)
 
+    def test_socket_reserves_space_for_status_client(self):
+        with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+            prefix = directory + "/测"
+            parent = prefix + "x" * (92 - len(prefix.encode()))
+            valid = parent + "/1234567890"
+            check = ["/usr/bin/python3", ROOT / "sync_rules.py", "--check-endpoint"]
+            self.assertEqual(self.run_command(check + [valid]).returncode, 0)
+            env = dict(os.environ, DOG_SOCKET=valid)
+            with subprocess.Popen([self.receiver], stdout=subprocess.PIPE, text=True, env=env) as worker:
+                try:
+                    self.assertEqual(worker.stdout.readline().strip(), "ready")
+                    self.assertEqual(self.run_command([self.program, "status"], env=env).returncode, 0)
+                finally:
+                    worker.kill()
+                    worker.wait(timeout=3)
+            invalid = parent + "x/s"
+            self.assertIn("92", self.run_command(check + [invalid]).stderr)
+            for action in ("serve", "status"):
+                result = self.run_command([self.program, action], env=dict(env, DOG_SOCKET=invalid))
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("92", result.stderr)
+            self.assertFalse(Path(invalid).parent.exists())
+
     def test_socket_path_protection(self):
         with tempfile.TemporaryDirectory(dir='/tmp') as directory:
             root = Path(directory)
@@ -266,6 +289,37 @@ class MacOSTests(unittest.TestCase):
                             ROOT / "src/FinderExtension/FinderSync.swift",
                             "-o", target.parent / "DogFinder"], check=True)
 
+    def test_finder_sandbox(self):
+        import plistlib
+
+        # An extension may read its own bundle but not the enclosing app under the home directory.
+        support = Path.home() / "Library/Application Support"
+        with tempfile.TemporaryDirectory(dir=support, prefix="DogTest-") as directory:
+            root = Path(directory)
+            app = root / "Host.app"
+            plugin = app / "Contents/PlugIns/Client.appex"
+            sandbox = root / "Client.entitlements"
+            template = (ROOT / "src/FinderExtension/Finder.entitlements").read_text()
+            sandbox.write_text(template.replace("Support/Dog/", f"Support/{root.name}/"))
+            for bundle, name in [(plugin, "Client"), (app, "Host")]:
+                binary = bundle / "Contents/MacOS" / name
+                binary.parent.mkdir(parents=True)
+                identifier = "iuxt.dog.test" + name.lower()
+                info = {"CFBundleIdentifier": identifier, "CFBundleExecutable": name}
+                flags = [ROOT / "src/FinderFiles.swift"]
+                options = []
+                if bundle == plugin:
+                    info["DogHostRequirement"] = 'identifier "iuxt.dog.testhost"'
+                    flags = ["-DFINDER_EXTENSION", "-application-extension"]
+                    options = ["--entitlements", sandbox]
+                (bundle / "Contents/Info.plist").write_bytes(plistlib.dumps(info))
+                subprocess.run(["swiftc", "-warnings-as-errors", *flags, ROOT / "src/FinderIPC.swift",
+                                ROOT / "src/FinderMenu.swift", ROOT / "tests/finder_sandbox/main.swift",
+                                "-o", binary], check=True)
+                subprocess.run(["codesign", "--force", "-s", "-", "--identifier", identifier,
+                                *options, bundle], check=True)
+            subprocess.run([app / "Contents/MacOS/Host", root], check=True, timeout=15)
+
     def test_update_restarts_app_and_preserves_rules(self):
         import plistlib
         import shutil
@@ -334,6 +388,9 @@ class MacOSTests(unittest.TestCase):
                 builds.write_text("")
                 return self.run_command([repo / "update.sh", *args], env=dict(env, **overrides), cwd=directory)
 
+            oversized = "/" + "x" * 92 + "/s"
+            self.assertIn("92", update(DOG_SOCKET=oversized).stderr)
+            self.assertEqual(builds.read_text(), "")
             # Failed identity selection, signing or shutdown must leave the existing executable intact.
             plugin = ["compile", "sign", "verify"]
             rebuild = plugin + ["compile", "sign", "verify"]
@@ -380,6 +437,8 @@ class MacOSTests(unittest.TestCase):
                 self.assertEqual(info["CFBundleIdentifier"], "iuxt.dog")
                 extension = plistlib.loads((app / "Contents/PlugIns/DogFinder.appex/Contents/Info.plist").read_bytes())
                 self.assertEqual(extension["CFBundleIdentifier"], "iuxt.dog.finder")
+                self.assertEqual(extension["DogHostRequirement"],
+                                 f'identifier "iuxt.dog" and anchor apple generic and certificate leaf = H"{fingerprint}"')
                 self.assertEqual(extension["CFBundleVersion"], info["CFBundleVersion"])
                 self.assertEqual(extension["NSExtension"]["NSExtensionPointIdentifier"], "com.apple.FinderSync")
                 self.assertEqual(info["CFBundleExecutable"], executable.name)
@@ -454,6 +513,53 @@ class MacOSTests(unittest.TestCase):
                         if "send_user_command" in event:
                             event["send_user_command"]["endpoint"] = str(endpoint)
             self.assertEqual(installed, source)
+
+    def test_sync_preserves_relative_config_symlinks(self):
+        with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+            d = Path(directory)
+            assets = d / "assets"
+            assets.mkdir()
+            config = d / "karabiner.json"
+            actual = d / "dotfiles" / "config.json"
+            actual.parent.mkdir()
+            original = b'{"profiles":[{}]}'
+            actual.write_bytes(original)
+            actual.chmod(0o600)
+            config.symlink_to("dotfiles/config.json")
+            for _ in range(2):
+                result = self.run_command(["/usr/bin/python3", ROOT / "sync_rules.py", ROOT / "Karabiner-Elements.json",
+                                           assets, config, d / "commands.sock"])
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(os.readlink(config), "dotfiles/config.json")
+                self.assertIn("complex_modifications", json.loads(actual.read_text())["profiles"][0])
+                self.assertEqual(actual.stat().st_mode & 0o777, 0o600)
+                self.assertEqual(Path(str(config) + ".dog.backup").read_bytes(), original)
+
+    def test_retired_rules_across_profiles(self):
+        with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+            d = Path(directory)
+            assets = d / "assets"
+            assets.mkdir()
+            config = d / "karabiner.json"
+            source = ROOT / "Karabiner-Elements.json"
+            old = {"description": "former Dog rule", "manipulators": []}
+            custom = {"description": "other", "manipulators": []}
+            (assets / "dog.json").write_text(json.dumps(dict(json.loads(source.read_text()), rules=[old])))
+            profiles = [{"complex_modifications": {"rules": [old, custom]}} for _ in range(2)]
+            for active in (0, 0, 1):
+                for index, profile in enumerate(profiles):
+                    profile["selected"] = index == active
+                config.write_text(json.dumps({"profiles": profiles}))
+                result = self.run_command(["/usr/bin/python3", ROOT / "sync_rules.py", source,
+                                           assets, config, d / "commands.sock"])
+                self.assertEqual(result.returncode, 0, result.stderr)
+                updated = json.loads(config.read_text())["profiles"]
+                self.assertEqual(updated[1-active], profiles[1-active])
+                rules = updated[active]["complex_modifications"]["rules"]
+                self.assertNotIn(old, rules)
+                self.assertIn(custom, rules)
+                profiles = updated
+            self.assertFalse(Path(str(config) + ".dog.retired").exists())
 
     def test_commented_profiles_keep_custom_rules_priority_assets_and_backup(self):
         with tempfile.TemporaryDirectory(dir="/tmp") as directory:

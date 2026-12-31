@@ -40,6 +40,7 @@ struct PGPDecryptionReport: Decodable, Sendable {
             case "expiredSignature": "签名已过期"
             case "expiredKey": "签名密钥已过期"
             case "revokedKey": "签名密钥已吊销"
+            case "unknownSigner": "缺少签名者的公钥，请导入后重试。"
             case "invalid": "签名无效"
             default: "无法验证签名"
             }

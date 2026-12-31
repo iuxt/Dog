@@ -1,5 +1,4 @@
 import SwiftUI
-import UniformTypeIdentifiers
 
 /// Rows share the same immutable plan as the output controls.
 struct PGPOutputPreview: View {
@@ -35,8 +34,7 @@ struct PGPEncryptionView: View {
 
     let files: [URL]
     let close: () -> Void
-    @AppStorage(PGPOutputFormat.preferenceKey) private var format: PGPOutputFormat = .defaultFormat
-    @AppStorage(PGPOutputFormat.separateFilesKey) private var defaultSeparately = PGPOutputFormat.defaultSeparately
+    @State private var output = PGPOutputOptions()
 
     @State private var keys: [PGPKey] = []
     @State private var sign = false
@@ -50,11 +48,7 @@ struct PGPEncryptionView: View {
     @State private var signingPassphrase = ""
     @State private var password = ""
     @State private var confirmation = ""
-    @State private var separately = true
     @State private var compressZIP = false
-    @State private var outputFile: URL?
-    @State private var outputDirectory: URL?
-    @State private var choosingDirectory = false
     @State private var refreshID = 0
     @State private var initializedKeyOptions = false
     @State private var loading = true
@@ -70,8 +64,7 @@ struct PGPEncryptionView: View {
     private var encrypts: Bool { encryptForSelf || encryptForOthers || encryptWithPassword }
     private var signsOnly: Bool { sign && !encrypts }
     private var jobs: [PGPEncryptionJob] {
-        PGPEncryptionJob.make(files: files, separately: separately, format: format, detachedSignature: signsOnly,
-                              outputFile: outputFile, outputDirectory: outputDirectory)
+        output.jobs(files: files, detachedSignature: signsOnly)
     }
     private var outputs: [URL] { results.compactMap(\.output) }
 
@@ -126,12 +119,7 @@ struct PGPEncryptionView: View {
                 footer.padding(.horizontal, 20).padding(.vertical, 12)
             }
         }
-        .fileImporter(isPresented: $choosingDirectory, allowedContentTypes: [.folder]) { result in
-            if case .success(let url) = result { outputDirectory = url }
-        }
-        .onAppear { separately = defaultSeparately }
-        .onChange(of: signsOnly) { _ in outputFile = nil }
-        .onChange(of: format) { _ in outputFile = nil }
+        .onChange(of: signsOnly) { _ in output.outputFile = nil }
         .task(id: refreshID) { await loadKeys() }
         .onDisappear { task?.cancel() }
     }
@@ -285,7 +273,7 @@ struct PGPEncryptionView: View {
                 }
             }
         } else if !loading && keyError == nil {
-            Text("请在设置 → OpenPGP 中导入收件人公钥，然后刷新。")
+            Text("请在设置 → 工具 → OpenPGP 中导入收件人公钥，然后刷新。")
                 .font(.callout).foregroundStyle(.secondary)
         }
     }
@@ -363,16 +351,16 @@ struct PGPEncryptionView: View {
             HStack {
                 Text("输出文件").font(.headline)
                 Spacer()
-                if jobs.count == 1 ? outputFile != nil : outputDirectory != nil {
+                if jobs.count == 1 ? output.outputFile != nil : output.outputDirectory != nil {
                     Button("重置") {
-                        if jobs.count == 1 { outputFile = nil } else { outputDirectory = nil }
+                        if jobs.count == 1 { output.outputFile = nil } else { output.outputDirectory = nil }
                     }
                 }
                 Button("选择输出位置…") { chooseOutput(for: jobs) }
                     .disabled(jobs.isEmpty)
             }
             if encrypts {
-                Picker("输出格式", selection: $format) {
+                Picker("输出格式", selection: $output.format) {
                     ForEach(PGPOutputFormat.allCases, id: \.self) { Text($0.titleKey) }
                 }
             }
@@ -381,9 +369,9 @@ struct PGPEncryptionView: View {
                 Text("为每个文件生成独立的签名文件。")
                     .font(.caption).foregroundStyle(.secondary)
             } else if files.count > 1 {
-                Toggle("单独加密每个文件", isOn: $separately)
+                Toggle("单独加密每个文件", isOn: $output.separately)
                     .toggleStyle(.checkbox)
-                if !separately, (jobs.first?.files.count ?? 0) > 1 {
+                if !output.separately, (jobs.first?.files.count ?? 0) > 1 {
                     Text("所选文件将打包成一个 ZIP 后加密。")
                         .font(.caption).foregroundStyle(.secondary)
                 }
@@ -401,9 +389,15 @@ struct PGPEncryptionView: View {
             let panel = NSSavePanel()
             panel.directoryURL = first.deletingLastPathComponent()
             panel.nameFieldStringValue = first.lastPathComponent
-            if panel.runModal() == .OK { outputFile = panel.url }
+            if panel.runModal() == .OK { output.outputFile = panel.url }
         } else {
-            choosingDirectory = true
+            let panel = NSOpenPanel()
+            panel.title = "选择输出文件夹"
+            panel.directoryURL = first.deletingLastPathComponent()
+            panel.canChooseFiles = false
+            panel.canChooseDirectories = true
+            panel.canCreateDirectories = true
+            if panel.runModal() == .OK { output.outputDirectory = panel.url }
         }
     }
 
@@ -513,7 +507,7 @@ struct PGPEncryptionView: View {
         signingPassphrase = ""
         password = ""
         confirmation = ""
-        task = Task {
+        task = FileToolTasks.shared.start {
             for job in jobs {
                 do {
                     let output = try await PGPService.protect(job, options: options)

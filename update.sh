@@ -46,7 +46,7 @@ bin_dir="$(CDPATH= cd -- "$bin_dir" && pwd)"
 cli="$bin_dir/dog"
 binary="$app/$executable"
 sources=("$script_dir"/src/*.swift "$script_dir"/src/FinderExtension/*
-         "$script_dir"/src/{Archive,PGP}/*.swift "$script_dir"/Vendor/* "$script_dir"/Vendor/*/*)
+         "$script_dir"/src/{Archive,Archive/Browser,PGP}/*.swift "$script_dir"/Vendor/* "$script_dir"/Vendor/*/*)
 notices="$script_dir/THIRD_PARTY_NOTICES.md"
 temporary_directory="$(mktemp -d "$HOME/Applications/.dog.XXXXXX")"
 staged_app="$temporary_directory/Dog.app"
@@ -67,10 +67,7 @@ if [ -d "$cli" ]; then
 fi
 # Finder 和登录项不会继承安装时的环境，将自定义地址写入待签名的应用。
 info="$temporary_directory/Info.plist"
-if [[ "$endpoint" != /* ]] || (( $(printf '%s' "$endpoint" | wc -c) > 103 )); then
-    echo "套接字路径必须为绝对路径且不能超过 103 个 UTF-8 字节" >&2
-    exit 1
-fi
+/usr/bin/python3 "$script_dir/sync_rules.py" --check-endpoint "$endpoint"
 cp "$script_dir/Info.plist" "$info"
 # Xcode 26 起可编译 Icon Composer 文档。仅安装命令行工具时使用独立图标。
 icon="$script_dir/Resources/AppIcon.icon"

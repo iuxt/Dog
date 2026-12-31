@@ -1,54 +1,11 @@
 import SwiftUI
 
-struct ArchiveSettings: View {
-    @AppStorage("archiveCompressionFormat") private var format = ArchiveCompressionFormat.zip
-    @AppStorage("archiveCompressionLevel") private var level = ArchiveCompressionLevel.normal
-    @AppStorage("archiveCompressionThreads") private var threads = 0
-    @AppStorage("archiveExcludeFiles") private var exclude = false
-    @AppStorage("archiveExclusionList") private var patterns = ArchiveCompressionSettings.defaultExclusionList
-
-    var body: some View {
-        Section {
-            HStack {
-                Button("压缩文件或文件夹…") {
-                    FileTools.choose("选择要压缩的项目", folders: true) { FileTools.archive(.compress, urls: $0) }
-                }
-                Button("自动解压…") {
-                    FileTools.choose("选择压缩包") { FileTools.archive(.autoExtract, urls: $0) }
-                }
-                Button("解压到同名文件夹…") {
-                    FileTools.choose("选择压缩包") { FileTools.archive(.extract, urls: $0) }
-                }
-            }
-        } footer: {
-            Text("结果保存在原目录，重名时自动编号。自动解压会将单个文件或文件夹直接放在原目录，多个项目则放入同名文件夹。")
-        }
-        Section("压缩默认值") {
-            Picker("自定义压缩格式", selection: $format) {
-                ForEach(ArchiveCompressionFormat.allCases, id: \.self) { Text($0.rawValue) }
-            }
-            Picker("压缩级别", selection: $level) {
-                ForEach(ArchiveCompressionLevel.defaultCases, id: \.self) { Text($0.title) }
-            }
-            Picker("压缩线程", selection: $threads) {
-                Text("自动").tag(0)
-                ForEach(1...ArchiveCompressionSettings.maximumThreadCount, id: \.self) { Text(String($0)) }
-            }
-        }
-        Section {
-            Toggle("压缩时排除指定文件", isOn: $exclude)
-            if exclude {
-                TextEditor(text: $patterns).font(.body.monospaced()).frame(height: 90)
-                Text("每行一个名称或通配符，例如 *.log。").foregroundStyle(.secondary)
-            }
-        }
-    }
-}
-
 struct ArchiveView: View {
     @ObservedObject var model: ArchiveViewModel
     let close: () -> Void
     @State private var form = ArchiveFormState()
+    @State private var showsPassword = false
+    @State private var preparation: Task<Void, Never>?
     private var outputs: [URL] { model.rows.compactMap(\.output) }
 
     var body: some View {
@@ -62,40 +19,46 @@ struct ArchiveView: View {
                     if row.needsConfiguration { options(row.request) }
                     else {
                         Section {
-                            SecureField("密码", text: $form.password)
+                            passwordFields(confirm: row.request.operation.isEncryptedCompression, optional: false)
                             if row.request.operation.isEncryptedCompression {
-                                SecureField("确认密码", text: $form.confirmation)
                                 if let error = form.passwordError { Text(error).foregroundStyle(.red) }
+                                Text(row.request.operation == .encryptedZip
+                                     ? "AES-256 保护文件内容，文件名仍可见。"
+                                     : "AES-256 保护文件内容和文件名。").foregroundStyle(.secondary)
+                            } else if !form.password.isEmpty && !ArchiveService.isValidPassword(form.password) {
+                                Text(ArchiveError.invalidPassword.localizedDescription).foregroundStyle(.red)
+                            }
+                        }
+                        if model.rows.count > 1 {
+                            Section("其他项目") {
+                                ForEach(model.rows) { other in
+                                    if other.id != row.id { result(other) }
+                                }
                             }
                         }
                     }
-                }.formStyle(.grouped)
+                }.formStyle(.grouped).disabled(model.preparingDeletion)
             } else {
-                List(model.rows) { row in
-                    VStack(alignment: .leading, spacing: 6) {
-                        summary(row.request)
-                        if let error = row.error {
-                            Text(error).foregroundStyle(.red).textSelection(.enabled)
-                        } else if let output = row.output {
-                            Label(output.path, systemImage: "checkmark.circle").foregroundStyle(.secondary)
-                                .lineLimit(1).truncationMode(.middle).help(output.path)
-                        } else {
-                            Text(row.isRunning ? "正在处理…" : "等待中").foregroundStyle(.secondary)
-                        }
-                    }.padding(.vertical, 4)
-                }
+                List(model.rows) { row in result(row) }
             }
             Divider()
             HStack {
-                if model.isRunning { ArchiveActivity(activity: model.activity) }
-                else if !outputs.isEmpty { ShowInFinderButton(urls: outputs) }
+                if model.isRunning {
+                    ArchiveActivity(activity: model.activity)
+                } else if model.preparingDeletion {
+                    ProgressView().controlSize(.small)
+                    Text("正在核对源文件…")
+                } else if outputs.count > 1 {
+                    ShowInFinderButton(urls: outputs)
+                }
                 Spacer()
                 Button(model.isRunning || model.pendingRow != nil ? "取消" : "关闭", action: close)
                     .keyboardShortcut(.cancelAction)
                 if !model.isRunning, let row = model.pendingRow {
                     Button(row.request.operation.isExtraction ? "解压" : "压缩") { submit(row) }
                         .keyboardShortcut(.defaultAction)
-                        .disabled(row.needsConfiguration ? !form.canCompress : !form.canSubmitPassword(for: row.request.operation))
+                        .disabled(model.preparingDeletion || (row.needsConfiguration
+                            ? !form.canCompress : !form.canSubmitPassword(for: row.request.operation)))
                 }
             }.padding(16)
         }
@@ -105,7 +68,11 @@ struct ArchiveView: View {
             }
             model.start()
         }
-        .onDisappear { model.cancel() }
+        .onDisappear {
+            preparation?.cancel()
+            model.cancel()
+            form.clearPassword()
+        }
         .onChange(of: model.shouldCloseAutomatically) { done in if done { close() } }
     }
 
@@ -116,6 +83,26 @@ struct ArchiveView: View {
             .help(request.urls.map(\.path).joined(separator: "\n"))
     }
 
+    private func result(_ row: ArchiveViewModel.Row) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                summary(row.request)
+                Spacer()
+                if let output = row.output { ShowInFinderButton(urls: [output]) }
+            }
+            if let error = row.error { Text(error).foregroundStyle(.red).textSelection(.enabled) }
+            if let output = row.output {
+                if row.request.requiresVerification {
+                    Label("压缩包校验通过", systemImage: "checkmark.shield").foregroundStyle(.secondary)
+                }
+                Text(output.path).foregroundStyle(.secondary).textSelection(.enabled)
+                    .lineLimit(1).truncationMode(.middle).help(output.path)
+            } else if row.error == nil {
+                Text(row.isRunning ? "正在处理…" : "等待中").foregroundStyle(.secondary)
+            }
+        }.padding(.vertical, 4)
+    }
+
     @ViewBuilder private func options(_ request: ArchiveRequest) -> some View {
         Section {
             Picker("格式", selection: $form.format) {
@@ -124,9 +111,13 @@ struct ArchiveView: View {
             .pickerStyle(.segmented)
             .onChange(of: form.format) { format in
                 if format != .sevenZip { form.windowsSelfExtracting = false }
+                if format != .zip { form.zipUsesAES256 = true }
             }
             if form.format == .dmg {
                 TextField("卷名", text: $form.volumeName, prompt: Text("使用默认名称"))
+                if !ArchiveService.isValidVolumeName(form.volumeName) {
+                    Text("卷名不能包含斜杠、冒号或换行，且不能超过 255 个 UTF-8 字节。").foregroundStyle(.red)
+                }
                 Picker("映像格式", selection: $form.diskImageFormat) {
                     ForEach(ArchiveDiskImageFormat.allCases, id: \.self) { Text($0.title) }
                 }
@@ -138,7 +129,15 @@ struct ArchiveView: View {
                 }
             }
             if form.format.supportsVolumes && !form.windowsSelfExtracting {
-                TextField("分卷大小", text: $form.volumeSizeText, prompt: Text("例如 100 MB，留空不分卷"))
+                HStack {
+                    TextField("分卷大小", text: $form.volumeSizeText, prompt: Text("例如 100 MB，留空不分卷"))
+                    Menu("预设") {
+                        Button("不分卷") { form.volumeSizeText = "" }
+                        ForEach(ArchiveFormState.volumeSizePresets, id: \.self) { size in
+                            Button(size) { form.volumeSizeText = size }
+                        }
+                    }.fixedSize()
+                }
                 if let error = form.volumeSizeError { Text(error).foregroundStyle(.red) }
             }
             if form.format == .sevenZip {
@@ -146,34 +145,84 @@ struct ArchiveView: View {
                 Toggle("创建 Windows 自解压文件", isOn: $form.windowsSelfExtracting)
             }
             if request.urls.count > 1 { Toggle("分别压缩每个项目", isOn: $form.separately) }
-            if form.format != .dmg { Toggle("排除 Mac 资源文件", isOn: $form.excludeMacResourceFiles) }
-            Toggle("压缩后校验", isOn: $form.verifyAfterCompression)
+            if form.format != .dmg {
+                Toggle("排除 Mac 资源文件", isOn: $form.excludeMacResourceFiles)
+                    .help("排除 .DS_Store、__MACOSX 和 ._* 文件。TAR.GZ 还会省略资源分支和扩展属性。")
+            }
+            Toggle("压缩后校验", isOn: form.deletesSourcesAfterSuccess ? .constant(true) : $form.verifyAfterCompression)
+                .disabled(form.deletesSourcesAfterSuccess)
         }
         if form.format.supportsPassword || form.encrypted {
             Section("密码保护") {
-                SecureField("密码", text: $form.password, prompt: Text("留空不加密"))
-                SecureField("确认密码", text: $form.confirmation)
+                passwordFields(confirm: true, optional: true)
                 if !form.format.supportsPassword {
                     Text("TAR.GZ 不支持加密，请清空密码或切换格式。").foregroundStyle(.red)
                 } else if let error = form.passwordError { Text(error).foregroundStyle(.red) }
+                if form.format == .zip && form.encrypted {
+                    Toggle("使用 AES-256 加密", isOn: $form.zipUsesAES256)
+                    if !form.zipUsesAES256 {
+                        Text("将使用兼容旧软件的 ZipCrypto，安全性较低。").foregroundStyle(.orange)
+                    }
+                }
                 if form.format == .sevenZip && form.encrypted { Toggle("加密文件名", isOn: $form.encryptFileNames) }
+            }
+        }
+        Section {
+            Toggle("压缩并校验成功后删除源文件", isOn: $form.deletesSourcesAfterSuccess)
+            if form.deletesSourcesAfterSuccess {
+                Label("删除将跳过废纸篓，无法撤销。", systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(.orange)
             }
         }
     }
 
+    @ViewBuilder private func passwordFields(confirm: Bool, optional: Bool) -> some View {
+        HStack {
+            let prompt = optional ? Text("留空不加密") : nil
+            if showsPassword { TextField("密码", text: $form.password, prompt: prompt) }
+            else { SecureField("密码", text: $form.password, prompt: prompt) }
+            Button { showsPassword.toggle() } label: {
+                Image(systemName: showsPassword ? "eye.slash" : "eye")
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(showsPassword ? "隐藏密码" : "显示密码")
+        }
+        if confirm {
+            if showsPassword { TextField("确认密码", text: $form.confirmation) }
+            else { SecureField("确认密码", text: $form.confirmation) }
+        }
+    }
+
     private func submit(_ row: ArchiveViewModel.Row) {
+        guard !model.preparingDeletion else { return }
+        if row.needsConfiguration && form.deletesSourcesAfterSuccess {
+            preparation = FileToolTasks.shared.start {
+                guard await model.prepareDeletion(for: row.id, separately: form.separately),
+                      FileTools.confirmArchiveDeletion(urls: row.request.urls, extracting: false),
+                      !Task.isCancelled else { return }
+                commit(row)
+            }
+        } else {
+            commit(row)
+        }
+    }
+
+    private func commit(_ row: ArchiveViewModel.Row) {
         if row.needsConfiguration {
             model.submitCompression(for: row.id, format: form.format, level: form.level,
                                     password: form.encrypted ? form.password : nil, volumeSize: form.volumeSize,
                                     solid: form.format == .sevenZip ? form.solid : nil,
                                     verifyAfterCompression: form.verifyAfterCompression,
                                     excludeMacResourceFiles: form.excludeMacResourceFiles,
-                                    separately: form.separately, encryptFileNames: form.encryptFileNames,
+                                    deletesSourcesAfterSuccess: form.deletesSourcesAfterSuccess,
+                                    separately: form.separately, zipUsesAES256: form.zipUsesAES256,
+                                    encryptFileNames: form.encryptFileNames,
                                     windowsSelfExtracting: form.windowsSelfExtracting,
                                     diskImageFormat: form.diskImageFormat, volumeName: form.volumeName)
         } else {
             model.submitPassword(for: row.id, password: form.password)
         }
+        showsPassword = false
         form.clearPassword()
     }
 }
@@ -183,5 +232,8 @@ private struct ArchiveActivity: View {
     var body: some View {
         Text(activity.isVerifying ? "正在校验…" : "正在处理…")
         ProgressView(value: activity.state.overallFraction).progressViewStyle(.linear)
+        if let fraction = activity.state.overallFraction {
+            Text(fraction, format: .percent.precision(.fractionLength(0))).monospacedDigit()
+        }
     }
 }

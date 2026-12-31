@@ -3,8 +3,25 @@ import FinderSync
 import SwiftUI
 import UniformTypeIdentifiers
 
+struct FinderActionToggle: View {
+    @ObservedObject var service: FinderService
+    let action: FinderAction
+
+    var body: some View {
+        Toggle(action.label.title, isOn: Binding(
+            get: { !service.config.disabled.contains(action) },
+            set: { on in
+                service.change {
+                    if on { $0.disabled.remove(action) } else { $0.disabled.insert(action) }
+                }
+            }
+        )).accessibilityLabel(action.label.title).disabled(!service.configurationLoaded)
+    }
+}
+
 struct FinderSettings: View {
     @ObservedObject var service: FinderService
+    @State private var confirmReset = false
 
     private func binding<Value>(_ key: WritableKeyPath<FinderConfiguration, Value>) -> Binding<Value> {
         Binding(get: { service.config[keyPath: key] },
@@ -22,6 +39,20 @@ struct FinderSettings: View {
             }
             if let issue = service.issue {
                 Text(issue).foregroundStyle(.red)
+                HStack {
+                    Button("重新载入") { service.reload() }
+                    if !service.configurationLoaded {
+                        Button("备份并重置…") { confirmReset = true }
+                    }
+                }
+                .alert("备份并重置右键菜单？", isPresented: $confirmReset) {
+                    Button("取消", role: .cancel) {}
+                    Button("备份并重置", role: .destructive) {
+                        do { try service.resetAfterBackup() } catch { service.report(error) }
+                    }
+                } message: {
+                    Text("原配置将备份到 Finder 目录下的 menu-*.json.bak。菜单会恢复默认设置，已保存的模板文件会保留。")
+                }
             } else if !service.enabled {
                 Text("请在系统设置中启用 Dog 的访达扩展，然后在访达或桌面点按右键。")
                     .font(.callout).foregroundStyle(.secondary)
@@ -30,7 +61,8 @@ struct FinderSettings: View {
                 Text("独立菜单项").tag(false)
                 Text("收纳到 Dog 子菜单").tag(true)
             }
-            Toggle("显示菜单图标", isOn: binding(\.icons))
+            .disabled(!service.configurationLoaded)
+            Toggle("显示菜单图标", isOn: binding(\.icons)).disabled(!service.configurationLoaded)
         }
         .onAppear { service.refresh() }
         .sheet(isPresented: $service.showTemplates) { TemplateList(service: service) }
@@ -52,14 +84,7 @@ struct FinderSettings: View {
                         AppChoice(service: service, selection: binding(\.editor), options: FinderApp.editors)
                     default: EmptyView()
                     }
-                    Toggle(action.label.title, isOn: Binding(
-                        get: { !service.config.disabled.contains(action) },
-                        set: { on in
-                            service.change {
-                                if on { $0.disabled.remove(action) } else { $0.disabled.insert(action) }
-                            }
-                        }
-                    )).labelsHidden().accessibilityLabel(action.label.title)
+                    FinderActionToggle(service: service, action: action).labelsHidden()
                 }
                 .contentShape(Rectangle())
                 .dropDestination(for: String.self) { values, _ in
@@ -80,6 +105,7 @@ struct FinderSettings: View {
         } footer: {
             Text("拖动左侧手柄调整顺序。访达只显示适用于当前选择的操作。按 ⇧⌘. 可在访达中显示隐藏项目。")
         }
+        .disabled(!service.configurationLoaded)
     }
 
     private func move(_ from: Int, _ to: Int) {
@@ -179,7 +205,7 @@ private struct TemplateEditor: View {
     @Environment(\.dismiss) private var dismiss
     @ObservedObject var service: FinderService
     @State var template: FinderTemplate
-    @State private var text = ""
+    @State private var text: String?
     @State private var problem: String?
     private var existing: Bool { service.config.templates.contains { $0.id == template.id } }
 
@@ -194,7 +220,8 @@ private struct TemplateEditor: View {
                 Text("创建文件时将原样复制已导入的内容。").foregroundStyle(.secondary)
             } else {
                 Text("文件内容").foregroundStyle(.secondary)
-                TextEditor(text: $text).font(.system(.body, design: .monospaced))
+                TextEditor(text: Binding(get: { text ?? "" }, set: { text = $0 }))
+                    .disabled(text == nil).font(.system(.body, design: .monospaced))
                     .frame(height: 180).border(.quaternary)
             }
             if let problem { Text(problem).foregroundStyle(.red) }
@@ -207,15 +234,13 @@ private struct TemplateEditor: View {
                                           source: template.imported ? service.location.contentURL(template.id) : nil)
                         dismiss()
                     } catch { problem = error.localizedDescription }
-                }.keyboardShortcut(.defaultAction).disabled(!template.valid)
+                }.keyboardShortcut(.defaultAction).disabled(!template.valid || text == nil)
             }
         }.padding(22).frame(width: 470)
         .onAppear {
-            let url = service.location.contentURL(template.id)
-            if template.content == .text {
-                do { text = try String(contentsOf: url, encoding: .utf8) }
-                catch { problem = error.localizedDescription }
-            }
+            guard text == nil else { return }
+            do { text = try service.location.templateText(template) }
+            catch { problem = error.localizedDescription }
         }
     }
 }

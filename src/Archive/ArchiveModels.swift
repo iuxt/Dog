@@ -97,25 +97,49 @@ struct ArchiveCompressionSettings: Sendable {
 struct ArchiveRequest: Sendable {
     let operation: ArchiveOperation
     let urls: [URL]
+    var error: String? = nil
     var compressionLevel: ArchiveCompressionLevel? = nil
     var volumeSize: UInt64? = nil
     /// nil retains the tool's default for direct compression shortcuts.
     var solid: Bool? = nil
     var verifyAfterCompression = false
+    var deletesSourcesAfterSuccess = false
     var excludeMacResourceFiles: Bool? = nil
+    var zipUsesAES256 = true
     var encryptFileNames = true
     var windowsSelfExtracting = false
     var diskImageFormat = ArchiveDiskImageFormat.lzfse
     var volumeName = ""
+    var deletionPlan = ArchiveDeletionPlan()
+
+    var deletesOriginals: Bool { operation == .extractAndDelete || deletesSourcesAfterSuccess }
+    var requiresVerification: Bool { !operation.isExtraction && (verifyAfterCompression || deletesSourcesAfterSuccess) }
+}
+
+extension ArchiveShortcut {
+    func requests(for urls: [URL], level: ArchiveCompressionLevel) -> [ArchiveRequest] {
+        guard let operation, !urls.isEmpty else { return [] }
+        let groups = operation.isExtraction || separately ? urls.map { [$0] } : [urls]
+        return groups.map {
+            ArchiveRequest(operation: operation, urls: $0, compressionLevel: level,
+                           deletesSourcesAfterSuccess: deletesSources && !operation.isExtraction)
+        }
+    }
 }
 
 enum ArchiveError: LocalizedError, Equatable {
+    case sourceDeletionFailed(output: URL, detail: String)
+    case protectedDirectory(String)
     case verificationFailed(String)
     case allExcluded
     case invalidSelection, notArchive, configurationRequired, passwordRequired, incorrectPassword, invalidPassword, invalidZIPPassword, encryptionNotSupported, invalidVolumeSize, splittingNotSupported, solidNotSupported, toolUnavailable, failed(String)
 
     var errorDescription: String? {
         switch self {
+        case .protectedDirectory(let path):
+            "不能删除受保护的文件夹或其上级目录。\n" + path
+        case .sourceDeletionFailed(_, let detail):
+            "已生成结果，但未能删除全部源文件。\n" + detail
         case .verificationFailed(let detail):
             "压缩包校验失败，未保存压缩包。" + "\n" + detail
         case .allExcluded:
@@ -135,7 +159,7 @@ enum ArchiveError: LocalizedError, Equatable {
         case .invalidZIPPassword:
             "ZIP 密码须为 1–99 个可打印的 ASCII 字符。需要中文等其他字符时，请使用加密 7Z。"
         case .encryptionNotSupported:
-            "需要密码保护时，请选择加密 ZIP 或加密 7Z。"
+            "需要密码保护时，请选择 ZIP、7Z 或 DMG 格式。"
         case .invalidVolumeSize:
             "请输入支持范围内的正整数作为分卷大小。"
         case .splittingNotSupported:

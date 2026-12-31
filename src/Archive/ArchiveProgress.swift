@@ -32,7 +32,7 @@ final class ArchiveProgress: @unchecked Sendable {
         lock.withLock {
             fileSizes = [:]
             for entry in entries where !entry.isDirectory && !entry.isLink {
-                let path = entry.path
+                let path = entry.normalizedPath
                 let size = Double(entry.size)
                 fileSizes[path] = size
             }

@@ -5,44 +5,42 @@ extension ArchiveService {
     static func publish(_ request: ArchiveRequest, result: URL, name: String, extension ext: String,
                         in parent: URL, password: String?, progress: ArchiveProgress) throws -> URL {
         var result = result
-        var name = name
-        var ext = ext
         if request.windowsSelfExtracting {
             result = try makeWindowsSelfExtracting(result)
             // Test the final executable container as well as the 7Z payload.
             try verifyArchive(at: result, operation: request.operation, password: password, progress: progress)
         }
         if request.operation == .autoExtract, let item = try singleExtractedItem(in: result) {
-            result = item
-            if !item.hasDirectoryPath && !item.pathExtension.isEmpty {
-                name = item.deletingPathExtension().lastPathComponent
-                ext = "." + item.pathExtension
-            } else {
-                name = item.lastPathComponent
-            }
+            return try publishItem(item, directory: item.hasDirectoryPath, in: parent)
         }
+        if request.volumeSize != nil {
+            return try publishVolumes(of: result, to: parent, name: name, extension: ext)
+        }
+        return try publishItem(result, name: name, extension: ext, in: parent)
+    }
+
+    static func publishItem(_ item: URL, directory: Bool, in parent: URL) throws -> URL {
+        let hasExtension = !directory && !item.pathExtension.isEmpty
+        let name = hasExtension ? item.deletingPathExtension().lastPathComponent : item.lastPathComponent
+        let ext = hasExtension ? "." + item.pathExtension : ""
+        return try publishItem(item, name: name, extension: ext, in: parent)
+    }
+
+    private static func publishItem(_ item: URL, name: String, extension ext: String, in parent: URL) throws -> URL {
         // Reserve each destination with an exclusive rename. A separate
         // existence check followed by rename can overwrite a concurrent job.
-        var published: URL?
-        if request.volumeSize != nil {
-            published = try publishVolumes(of: result, to: parent, name: name, extension: ext)
-        }
-        if published == nil {
-            for index in 0...10_000 {
-                try Task.checkCancellation()
-                let suffix = index == 0 ? "" : " (\(index + 1))"
-                let destination = parent.appendingPathComponent(name + suffix + ext)
-                do {
-                    try moveExclusively(from: result, to: destination)
-                    published = destination
-                    break
-                } catch let error as CocoaError where error.code == .fileWriteFileExists {
-                    continue
-                }
+        for index in 0...10_000 {
+            try Task.checkCancellation()
+            let suffix = index == 0 ? "" : " (\(index + 1))"
+            let destination = parent.appendingPathComponent(name + suffix + ext)
+            do {
+                try moveExclusively(from: item, to: destination)
+                return destination
+            } catch let error as CocoaError where error.code == .fileWriteFileExists {
+                continue
             }
         }
-        guard let published else { throw CocoaError(.fileWriteFileExists) }
-        return published
+        throw CocoaError(.fileWriteFileExists)
     }
 
     private static func singleExtractedItem(in directory: URL) throws -> URL? {

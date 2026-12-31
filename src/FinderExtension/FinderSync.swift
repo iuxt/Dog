@@ -119,10 +119,11 @@ final class DogFinder: FIFinderSync, @unchecked Sendable {
                     add(sub, digest.rawValue, nil, .execute(.digest(digest)))
                 }
             case .compress, .extract:
-                let sub = add(menu, title, icon).submenu!
-                let operations: [ArchiveOperation] = action == .extract ? [.autoExtract, .extract] : ArchiveOperation.shortcuts
-                for operation in operations {
-                    add(sub, operation.title, operation.isEncryptedCompression ? "lock" : nil, .execute(.archive(operation)))
+                let options = config.archiveMenu
+                let destination = options.grouped ? add(menu, title, icon).submenu! : menu
+                for shortcut in options.shortcuts(for: action) {
+                    let symbol = shortcut.icon ?? (options.grouped ? nil : icon)
+                    add(destination, shortcut.title, symbol, .execute(.archive(shortcut)))
                 }
             case .pgp:
                 let sub = add(menu, title, icon).submenu!
@@ -156,8 +157,8 @@ final class DogFinder: FIFinderSync, @unchecked Sendable {
             NSPasteboard.general.setString(text, forType: .string)
         case .execute(let operation):
             let request = FinderRequest(operation: operation, target: context)
-            DispatchQueue.global(qos: .userInitiated).async { [host] in
-                do { try FinderChannel.submit(request, location: .current, host: host) }
+            DispatchQueue.global(qos: .userInitiated).async {
+                do { try FinderChannel.submit(request, location: .current, host: FinderChannel.hostRequirement()) }
                 catch {
                     DispatchQueue.main.async {
                         let alert = NSAlert()

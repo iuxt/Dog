@@ -21,6 +21,32 @@ precondition(config.actions(for: batch) == [.editor, .path, .name, .stem, .compr
 let archives = FinderTarget(selection: true, selected: [file, root.appendingPathComponent("vol.7Z.001")], container: nil)!
 precondition(config.accepts(.init(operation: .archive(.autoExtract), target: archives)))
 precondition(!config.accepts(.init(operation: .archive(.extract), target: batch)))
+precondition(config.accepts(.init(operation: .archive(.browse), target: archives)))
+precondition(!config.accepts(.init(operation: .archive(.browse), target: batch)))
+precondition(config.archiveMenu.grouped)
+precondition(config.archiveMenu.disabled == [.zipAndDelete, .sevenZipAndDelete, .separateZipAndDelete,
+                                              .separateSevenZipAndDelete, .extractAndDelete])
+for shortcut in ArchiveShortcut.allCases {
+    let request = FinderRequest(operation: .archive(shortcut), target: archives)
+    let decoded = try JSONDecoder().decode(FinderRequest.self, from: JSONEncoder().encode(request))
+    precondition(decoded.operation == request.operation)
+    precondition(config.accepts(decoded) == !shortcut.deletesSources)
+    config.archiveMenu.disabled.insert(shortcut)
+    precondition(!config.accepts(decoded))
+    config.archiveMenu.disabled.remove(shortcut)
+    precondition(config.accepts(decoded))
+    precondition(config.accepts(.init(operation: decoded.operation, target: mixed)) == (shortcut.action == .compress))
+    precondition(!config.accepts(.init(operation: decoded.operation, target: background)))
+}
+config.archiveMenu.disabled = Set(config.archiveMenu.shortcuts(for: .extract))
+precondition(!config.actions(for: archives).contains(.extract))
+config.archiveMenu = ArchiveMenu()
+config.archiveMenu.grouped = false
+config.archiveMenu.order.reverse()
+config.archiveMenu.disabled.insert(.zip)
+precondition(config.archiveMenu.shortcuts(for: .extract) == [.extract, .autoExtract, .browse])
+precondition(!config.accepts(.init(operation: .archive(.zip), target: mixed)))
+config.archiveMenu.disabled.remove(.zip)
 precondition(config.accepts(.init(operation: .archive(.zip), target: mixed)))
 precondition(!config.accepts(.init(operation: .archive(.zip), target: background)))
 precondition(!config.accepts(.init(operation: .pgp(.protect), target: mixed)))
@@ -41,6 +67,7 @@ try location.save(config)
 let reloaded = try location.load()
 precondition(reloaded.order == config.order && reloaded.grouped && !reloaded.icons)
 precondition(reloaded.templates == config.templates && reloaded.disabled == config.disabled)
+precondition(reloaded.archiveMenu == config.archiveMenu)
 precondition(!config.accepts(.init(operation: .editor, target: folder)))
 precondition(!config.accepts(.init(operation: .hidden(true), target: background)))
 precondition(!config.accepts(.init(operation: .digest(.md5), target: folder)))
@@ -105,7 +132,15 @@ try withExtendedLifetime(service) {
         _ = try FinderListener(location: location, plugin: executable) { _ in }
         fatalError("replaced active listener")
     } catch {}
-    try FinderChannel.submit(request, location: location, host: executable)
+    let wrongHost = try FinderChannel.designatedRequirement(at: URL(fileURLWithPath: "/usr/bin/true"))
+    do {
+        try FinderChannel.submit(request, location: location, host: wrongHost)
+        fatalError("accepted a mismatched host")
+    } catch let error as FinderError {
+        precondition(error.localizedDescription.contains("无法验证 Dog 的签名"))
+    }
+    let host = try FinderChannel.designatedRequirement(at: executable)
+    try FinderChannel.submit(request, location: location, host: host)
     precondition(received.wait(timeout: .now() + 1) == .success)
 }
 print("Finder tests passed")

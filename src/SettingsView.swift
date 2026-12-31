@@ -74,8 +74,15 @@ struct SettingsView: View {
             Form {
                 switch settings.page {
                 case .finder: FinderSettings(service: settings.finder)
-                case .archive: ArchiveSettings()
-                case .pgp: PGPSettings(home: settings.finder.location.keyring)
+                case .archive:
+                    ArchiveSettings(service: settings.finder)
+                    FileAssociations(model: settings.archiveAssociations)
+                case .pgp:
+                    PGPSettings(manager: settings.pgpKeys)
+                    Section("访达右键菜单") {
+                        FinderActionToggle(service: settings.finder, action: .pgp)
+                    }
+                    FileAssociations(model: settings.pgpAssociations)
                 case .general: general
                 case .updates: softwareUpdates
                 case .about: about
@@ -239,12 +246,13 @@ private struct MenuPreview: View {
             }.font(.callout).padding(.horizontal, 14).frame(height: 28).background(.thinMaterial)
             if settings.showMenuBarIcon && expanded {
                 VStack(alignment: .leading, spacing: 9) {
-                    Button { settings.page = .about } label: { Label("关于 Dog", systemImage: "info.circle") }
+                    Button { FileTools.chooseArchive(.browse) } label: { Label("打开压缩包…", systemImage: "doc.zipper") }
+                    Button { FileTools.choosePGP(.decrypt) } label: { Label("OpenPGP 解密…", systemImage: "lock.open") }
                     Divider()
                     Button { expanded = false } label: { Label("设置…", systemImage: "gearshape") }
                     Button(action: updates.check) { Label("检查更新…", systemImage: "arrow.triangle.2.circlepath") }
                         .disabled(!updates.canCheck)
-                }.buttonStyle(.plain).font(.callout).padding(13).frame(width: 150)
+                }.buttonStyle(.plain).font(.callout).padding(11).frame(width: 158)
                     .modifier(MenuMaterial()).padding(.trailing, 88).padding(.top, 32)
             }
         }

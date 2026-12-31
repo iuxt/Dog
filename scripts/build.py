@@ -49,6 +49,8 @@ def build_finder(contents, metadata, architectures, identity):
         "CFBundleVersion", "CFBundleShortVersionString", "LSMinimumSystemVersion")}
     info.update({
         "CFBundleIdentifier": "iuxt.dog.finder",
+        # The sandbox cannot read the containing app to derive its signing requirement.
+        "DogHostRequirement": signing.requirement(identity, metadata["CFBundleIdentifier"]),
         "CFBundleExecutable": binary.name,
         "CFBundleName": "DogFinder",
         "CFBundleDisplayName": "Dog",
@@ -95,7 +97,7 @@ def build_app(app, info, architectures, identity):
     build_finder(contents, metadata, architectures, identity)
     compile_swift(binary, architectures, minimum, [
         *sorted((ROOT / "src").glob("*.swift")),
-        *sorted((ROOT / "src/Archive").glob("*.swift")),
+        *sorted((ROOT / "src/Archive").rglob("*.swift")),
         *sorted((ROOT / "src/PGP").glob("*.swift")),
         "-F", contents / "Frameworks", "-framework", "Sparkle",
         "-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks",

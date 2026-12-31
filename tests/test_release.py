@@ -32,6 +32,13 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(result.returncode == 0, success, result.stderr)
         return result.stdout.strip() if success else result.stderr
 
+    def test_latest_release_never_regresses(self):
+        for tags, expected in [("", "true"), ("v1.2.2\n1.1.99\nv2.0.0-beta.1", "true"),
+                               ("v1.2.3", "false"), ("v1.10.0\nv1.2.1", "false"), ("2.0.0", "false")]:
+            flag = subprocess.check_output([self.repo / "scripts/release.py", "--latest-flag"],
+                                           text=True, input=tags)
+            self.assertEqual(flag.strip(), "--latest=" + expected)
+
     def test_bumps_and_newlines(self):
         for action, version in (("patch", "1.2.4"), ("minor", "1.3.0"), ("major", "2.0.0")):
             self.command("version.py", "bump-" + action)

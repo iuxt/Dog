@@ -68,22 +68,44 @@ enum FinderChannel {
         }
     }
 
-    static func authenticated(_ fd: Int32, expected: URL) -> Bool {
+    // The signed extension carries the same requirement used to verify Dog at build time.
+    // Its sandbox can read its own Info.plist, but not the enclosing app bundle.
+    static func hostRequirement() throws -> SecRequirement {
+        var rule: SecRequirement?
+        guard let expression = Bundle.main.infoDictionary?["DogHostRequirement"] as? String,
+              SecRequirementCreateWithString(expression as CFString, [], &rule) == errSecSuccess,
+              let rule else { throw FinderError("访达扩展缺少有效的 Dog 签名要求，请重新安装 Dog。") }
+        return rule
+    }
+
+    #if !FINDER_EXTENSION
+    static func designatedRequirement(at url: URL) throws -> SecRequirement {
+        var code: SecStaticCode?
+        var rule: SecRequirement?
+        guard SecStaticCodeCreateWithPath(url as CFURL, [], &code) == errSecSuccess, let code,
+              SecCodeCopyDesignatedRequirement(code, [], &rule) == errSecSuccess, let rule else {
+            throw FinderError("无法读取访达扩展的签名要求。")
+        }
+        return rule
+    }
+    #endif
+
+    static func authenticated(_ fd: Int32, expected: SecRequirement) -> Bool {
         var uid: uid_t = 0, gid: gid_t = 0
         var audit = audit_token_t()
         var size = socklen_t(MemoryLayout.size(ofValue: audit))
         guard getpeereid(fd, &uid, &gid) == 0, uid == geteuid(),
               getsockopt(fd, SOL_LOCAL, LOCAL_PEERTOKEN, &audit, &size) == 0,
               size == MemoryLayout.size(ofValue: audit) else { return false }
-        let attributes = [kSecGuestAttributeAudit as String: withUnsafeBytes(of: audit) { Data($0) }]
+        // Verify the process identified by the kernel without reopening its executable.
+        let attributes: [String: Any] = [
+            kSecGuestAttributeAudit as String: withUnsafeBytes(of: audit) { Data($0) },
+            kSecGuestAttributeDynamicCode as String: true
+        ]
         var peer: SecCode?
-        var code: SecStaticCode?
-        var rule: SecRequirement?
-        guard SecStaticCodeCreateWithPath(expected as CFURL, [], &code) == errSecSuccess, let code,
-              SecCodeCopyDesignatedRequirement(code, [], &rule) == errSecSuccess, let rule,
-              SecCodeCopyGuestWithAttributes(nil, attributes as CFDictionary, [], &peer) == errSecSuccess,
+        guard SecCodeCopyGuestWithAttributes(nil, attributes as CFDictionary, [], &peer) == errSecSuccess,
               let peer else { return false }
-        return SecCodeCheckValidity(peer, [], rule) == errSecSuccess
+        return SecCodeCheckValidity(peer, [], expected) == errSecSuccess
     }
 
     static func send(_ bytes: Data, to fd: Int32) throws {
@@ -105,13 +127,13 @@ enum FinderChannel {
         return bytes
     }
 
-    static func submit(_ request: FinderRequest, location: FinderLocation, host: URL) throws {
+    static func submit(_ request: FinderRequest, location: FinderLocation, host: SecRequirement) throws {
         let body = try JSONEncoder().encode(request)
         guard body.count <= limit else { throw FinderError("选择的项目太多，请分批操作。") }
         let fd = try endpoint(location.socketPath, server: false)
         defer { close(fd) }
         prepare(fd)
-        guard authenticated(fd, expected: host) else { throw FinderError("无法验证 Dog，请重新启动应用。") }
+        guard authenticated(fd, expected: host) else { throw FinderError("无法验证 Dog 的签名，未发送文件路径。请确认运行的 Dog 与访达扩展来自同一安装包。") }
         try send(withUnsafeBytes(of: UInt32(body.count).bigEndian) { Data($0) } + body, to: fd)
         _ = try receive(1, from: fd)
     }
@@ -154,8 +176,11 @@ final class FinderListener {
             _ = fcntl(client, F_SETFD, FD_CLOEXEC)
             _ = fcntl(client, F_SETFL, 0)
             FinderChannel.prepare(client)
-            guard FinderChannel.authenticated(client, expected: plugin) else { return }
             do {
+                let rule = try FinderChannel.designatedRequirement(at: plugin)
+                guard FinderChannel.authenticated(client, expected: rule) else {
+                    throw FinderError("无法验证访达扩展的签名。")
+                }
                 let header = try FinderChannel.receive(4, from: client)
                 let count = header.reduce(0) { $0 * 256 + Int($1) }
                 guard (1...FinderChannel.limit).contains(count) else { return }

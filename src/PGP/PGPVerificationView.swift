@@ -1,5 +1,4 @@
 import SwiftUI
-import UniformTypeIdentifiers
 
 extension PGPService {
     static func verify(signature: URL, original: URL, home: URL = keyringHome) async throws -> [PGPDecryptionReport.Signature] {
@@ -17,37 +16,27 @@ extension PGPService {
 struct PGPVerificationView: View {
     let signature: URL
     @State private var original: URL?
-    @State private var choosingOriginal = false
     @State private var results: [PGPDecryptionReport.Signature] = []
     @State private var error: String?
-    @State private var running = false
+    @State private var task: Task<Void, Never>?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 12) {
                 GridRow {
-                    Text("独立签名")
+                    Text("分离签名")
                     path(signature)
                 }
                 GridRow {
                     Text("原文件")
                     if let original { path(original) } else { Text("—").foregroundStyle(.secondary) }
-                    Button("选择文件…") {
-                        choosingOriginal = true
-                    }
-                    .fileImporter(isPresented: $choosingOriginal, allowedContentTypes: [.item]) { result in
-                        guard case .success(let url) = result else { return }
-                        original = url
-                        results = []
-                        error = nil
-                    }
-                    .disabled(running)
+                    Button("选择文件…", action: chooseOriginal).disabled(task != nil)
                 }
             }
             Divider()
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
-                    if results.isEmpty && error == nil && !running {
+                    if results.isEmpty && error == nil && task == nil {
                         Text("请选择签名对应的原文件，然后使用签名者的公钥进行验证。")
                             .foregroundStyle(.secondary)
                     }
@@ -58,8 +47,7 @@ struct PGPVerificationView: View {
                         let result = results[index]
                         let valid = result.status == "valid"
                         VStack(alignment: .leading, spacing: 5) {
-                            Label(result.status == "unknownSigner"
-                                ? "请导入签名者的公钥后重试。" : result.statusKey,
+                            Label(result.statusKey,
                                   systemImage: valid ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
                                 .foregroundStyle(valid ? Color.green : result.status == "invalid" ? Color.red : Color.orange)
                             if let identity = result.identity { Text(identity) }
@@ -73,9 +61,9 @@ struct PGPVerificationView: View {
             }
             HStack {
                 Spacer()
-                if running { ProgressView().controlSize(.small) }
-                Button("验证签名") { running = true }
-                    .disabled(original == nil || original == signature || running)
+                if task != nil { ProgressView().controlSize(.small) }
+                Button("验证签名", action: verify)
+                    .disabled(original == nil || original == signature || task != nil)
                     .keyboardShortcut(.defaultAction)
                     .buttonStyle(.borderedProminent)
             }
@@ -87,11 +75,25 @@ struct PGPVerificationView: View {
                 original = candidate
             }
         }
-        .task(id: running) {
-            guard running, let original else { return }
-            defer { running = false }
-            results = []
-            error = nil
+        .onDisappear { task?.cancel() }
+    }
+
+    private func chooseOriginal() {
+        let panel = NSOpenPanel()
+        panel.title = "选择签名对应的原文件"
+        panel.directoryURL = signature.deletingLastPathComponent()
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        original = url
+        results = []
+        error = nil
+    }
+
+    private func verify() {
+        guard task == nil, let original, original != signature else { return }
+        results = []
+        error = nil
+        task = FileToolTasks.shared.start {
+            defer { task = nil }
             do { results = try await PGPService.verify(signature: signature, original: original) }
             catch { self.error = error.localizedDescription }
         }

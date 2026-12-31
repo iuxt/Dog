@@ -11,6 +11,11 @@ extension FinderLocation {
 
     func contentURL(_ id: UUID) -> URL { templates.appendingPathComponent(id.uuidString) }
 
+    func templateText(_ template: FinderTemplate) throws -> String {
+        guard template.content == .text else { return "" }
+        return try String(contentsOf: contentURL(template.id), encoding: .utf8)
+    }
+
     func saveTemplate(_ template: FinderTemplate, replacing oldID: UUID?, text: String, source: URL?,
                       in config: FinderConfiguration) throws -> FinderConfiguration {
         guard template.valid else { throw FinderError("请填写模板名称和有效的文件名。") }

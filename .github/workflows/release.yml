@@ -66,8 +66,13 @@ jobs:
             echo "::error::Tag $tag belongs to another commit"
             exit 1
           fi
+          # A maintenance release must not move Sparkle's releases/latest feed backwards.
+          set -o pipefail
+          latest_flag="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name' \
+            | ./scripts/release.py --latest-flag)"
           gh release create "$tag" --target "$GITHUB_SHA" --title "Dog $tag" \
-            --notes-file dist/release.md --latest \
+            --notes-file dist/release.md "$latest_flag" \
             "dist/Dog-$VERSION-macOS-universal.dmg" dist/appcast.xml
           gh release view "$tag" --json tagName,url,assets | jq -e \
             --arg tag "$tag" --arg dmg "Dog-$VERSION-macOS-universal.dmg" '

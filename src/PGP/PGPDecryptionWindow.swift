@@ -120,7 +120,7 @@ struct PGPDecryptionView: View {
     private func decrypt() {
         let inputs = decryptionInputs
         guard !isInspecting, decryptionTask == nil, !inputs.isEmpty else { return }
-        decryptionTask = Task {
+        decryptionTask = FileToolTasks.shared.start {
             defer {
                 workingOn = nil
                 decryptionTask = nil

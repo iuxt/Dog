@@ -2,6 +2,8 @@ import Foundation
 
 /// Credentials remain in view state and are cleared whenever an attempt is submitted.
 struct ArchiveFormState {
+    static let volumeSizePresets = ["5 MB", "100 MB", "700 MiB", "4.7 GB", "4095 MiB"]
+
     var format = ArchiveCompressionFormat(rawValue: UserDefaults.standard.string(forKey: "archiveCompressionFormat") ?? "") ?? .zip
     private var archiveLevel = ArchiveCompressionLevel.loadDefault(from: UserDefaults.standard)
     private var zlibLevel = ArchiveCompressionLevel.normal
@@ -25,7 +27,9 @@ struct ArchiveFormState {
     var solid = true
     var verifyAfterCompression = false
     var excludeMacResourceFiles = true
+    var deletesSourcesAfterSuccess = false
     var separately = false
+    var zipUsesAES256 = true
     var encryptFileNames = true
     var windowsSelfExtracting = false
     var diskImageFormat = ArchiveDiskImageFormat.lzfse

@@ -52,6 +52,18 @@ final class CommandSocket {
         (try? String(contentsOf: support.appendingPathComponent("socket-path"), encoding: .utf8)) ??
         support.appendingPathComponent("run/commands.sock").path
 
+    private static let replyPrefix = "/q-"
+    private static let replyIDLength = 8
+
+    private static func statusDirectory(for path: String) throws -> String {
+        let parent = (path as NSString).deletingLastPathComponent
+        let limit = MemoryLayout.size(ofValue: sockaddr_un().sun_path) - 1 - replyPrefix.utf8.count - replyIDLength
+        guard parent.utf8.count <= limit else {
+            throw ServiceError("套接字父目录不能超过 \(limit) 个 UTF-8 字节，请为状态查询预留空间")
+        }
+        return parent
+    }
+
     private let fd: Int32
     private let lock: Int32
     private let path: String
@@ -62,6 +74,7 @@ final class CommandSocket {
         try withAddress(path) { _, _ in () }
         let directory = (path as NSString).deletingLastPathComponent
         if server {
+            _ = try Self.statusDirectory(for: path)
             try FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: true,
                                                     attributes: [.posixPermissions: 0o700])
         }
@@ -142,8 +155,8 @@ final class CommandSocket {
     }
 
     static func status(path: String) throws -> String {
-        let parent = (path as NSString).deletingLastPathComponent
-        let client = try CommandSocket(path: parent + "/q-" + UUID().uuidString.prefix(8), server: false)
+        let parent = try statusDirectory(for: path)
+        let client = try CommandSocket(path: parent + replyPrefix + UUID().uuidString.prefix(replyIDLength), server: false)
         try client.send(Data(#"{"command":"status"}"#.utf8), to: path)
         var item = pollfd(fd: client.fd, events: Int16(POLLIN), revents: 0)
         guard poll(&item, 1, 1000) > 0 else { throw ServiceError("服务响应超时") }

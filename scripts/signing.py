@@ -39,9 +39,12 @@ def select_identity():
     return candidates.pop()
 
 
+def requirement(identity, identifier):
+    return f'identifier "{identifier}" and anchor apple generic and certificate leaf = H"{identity}"'
+
+
 def verify(path, identity, identifier):
-    requirement = f'identifier "{identifier}" and anchor apple generic and certificate leaf = H"{identity}"'
-    subprocess.run(["codesign", "--verify", "--strict", "--deep", "-R=" + requirement, path],
+    subprocess.run(["codesign", "--verify", "--strict", "--deep", "-R=" + requirement(identity, identifier), path],
                    check=True)
 
 

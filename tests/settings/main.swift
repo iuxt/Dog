@@ -21,6 +21,52 @@ final class TestLoginItem: LoginItem {
 // Run only in a disposable bundle. Never register a real login item or start Dog's socket.
 let domain = Bundle.main.bundleIdentifier!
 precondition(domain.hasPrefix("iuxt.dog.settings-test."))
+// Drive the real AppKit quit path in a separate process without opening settings.
+if CommandLine.arguments.count == 2 {
+    MainActor.assumeIsolated {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.prohibited)
+        let marker = URL(fileURLWithPath: CommandLine.arguments[1])
+        let controller = SettingsController(loginItem: TestLoginItem(),
+                                            finderLocation: FinderLocation(root: marker.deletingLastPathComponent()))
+        DispatchQueue.main.async {
+            app.delegate = controller
+            FileToolTasks.shared.start {
+                try! Data("working".utf8).write(to: marker)
+                if marker.lastPathComponent == "queue" {
+                    DispatchQueue.main.async { app.terminate(nil) }
+                } else if marker.lastPathComponent == "menu" {
+                    RunLoop.main.perform { MainActor.assumeIsolated { NSApp.terminate(nil) } }
+                }
+                do {
+                    try await Task.sleep(for: .seconds(15))
+                    fatalError("AppKit did not cancel the job")
+                } catch is CancellationError {
+                    try! Data("cleaned".utf8).write(to: marker)
+                } catch { fatalError(error.localizedDescription) }
+            }
+        }
+        withExtendedLifetime(controller) { app.run() }
+    }
+}
+@MainActor
+func archiveOutline(_ view: NSView) -> ArchiveOutline? {
+    if let outline = view as? ArchiveOutline { return outline }
+    for child in view.subviews {
+        if let outline = archiveOutline(child) { return outline }
+    }
+    return nil
+}
+
+@MainActor
+func waitForUI(_ condition: () -> Bool) {
+    let deadline = Date().addingTimeInterval(4)
+    while !condition(), deadline > Date() {
+        RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+    }
+    precondition(condition(), "timed out waiting for file tool")
+}
+
 let defaults = UserDefaults.standard
 defaults.set(Date(), forKey: "SULastCheckTime")
 
@@ -31,6 +77,57 @@ MainActor.assumeIsolated {
     let temp = URL(fileURLWithPath: "/tmp", isDirectory: true).appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: temp) }
     let location = FinderLocation(root: temp)
+    let broken = FinderLocation(root: temp.appendingPathComponent("broken"))
+    try! broken.save(FinderConfiguration())
+    let bad = Data(#"{"order":["unknown"]}"#.utf8)
+    try! bad.write(to: broken.settings)
+    let service = FinderService(location: broken)
+    service.start {}
+    precondition(!service.configurationLoaded && service.issue != nil)
+    service.change { $0.grouped = true }
+    let sample = FinderTemplate(title: "Example", filename: "Example.txt")
+    do {
+        try service.store(sample, replacing: nil, text: "example", source: nil)
+        fatalError("overwrote unreadable menu")
+    } catch {}
+    precondition((try! Data(contentsOf: broken.settings)) == bad)
+    try! service.resetAfterBackup()
+    let backup = try! FileManager.default.contentsOfDirectory(at: broken.directory, includingPropertiesForKeys: nil)
+        .first { $0.pathExtension == "bak" }!
+    precondition((try! Data(contentsOf: backup)) == bad)
+    precondition(service.configurationLoaded && service.issue == nil)
+    precondition(FileManager.default.fileExists(atPath: broken.socketPath))
+
+    let recovered = FinderLocation(root: temp.appendingPathComponent("retry"))
+    try! recovered.save(FinderConfiguration())
+    try! bad.write(to: recovered.settings)
+    let retry = FinderService(location: recovered)
+    retry.start {}
+    precondition(!retry.configurationLoaded)
+    var repaired = FinderConfiguration()
+    repaired.grouped = true
+    try! recovered.save(repaired)
+    retry.reload()
+    precondition(retry.config.grouped && retry.issue == nil)
+    precondition(FileManager.default.fileExists(atPath: recovered.socketPath))
+
+    try! service.store(sample, replacing: nil, text: "example", source: nil)
+    var edited = service.config.templates.last!
+    let content = broken.contentURL(edited.id)
+    let invalidUTF8 = Data([0xff, 0x80])
+    try! invalidUTF8.write(to: content)
+    let text = try? broken.templateText(edited)
+    precondition(text == nil)
+    edited.title = "Renamed"
+    do {
+        try service.store(edited, replacing: edited.id, text: text, source: nil)
+        fatalError("discarded unreadable template")
+    } catch {}
+    precondition((try! Data(contentsOf: content)) == invalidUTF8)
+    precondition((try! broken.load()).templates.last?.id == edited.id)
+    try! service.store(edited, replacing: edited.id, text: "", source: nil)
+    precondition(service.config.templates.last?.content == .empty)
+
     let settings = SettingsController(loginItem: login, finderLocation: location)
     app.delegate = settings
     defer { defaults.removePersistentDomain(forName: domain) }
@@ -43,6 +140,43 @@ MainActor.assumeIsolated {
     precondition(settings.loginEnabled && login.registrations == 1)
     precondition(settings.statusItem?.isVisible == true)
     precondition(SettingsArtwork.lake != nil && SettingsArtwork.menuIcon != nil)
+    let menu = settings.statusItem!.menu!
+    for title in ["打开压缩包…", "压缩文件或文件夹…", "自动解压…", "OpenPGP 签名或加密…", "OpenPGP 解密…", "验证分离签名…"] {
+        precondition(menu.item(withTitle: title)?.target === settings)
+    }
+
+    let documents = Bundle.main.infoDictionary!["CFBundleDocumentTypes"] as! [[String: Any]]
+    let types = Set(documents.flatMap { $0["LSItemContentTypes"] as! [String] })
+    precondition(documents.allSatisfy { $0["CFBundleTypeRole"] as? String == "Viewer"
+        && $0["LSHandlerRank"] as? String == "Alternate" })
+    precondition(types.isSuperset(of: ["public.zip-archive", "org.7-zip.7-zip-archive", "com.rarlab.rar-archive",
+                                       "public.tar-archive", "org.gnu.gnu-zip-tar-archive", "iuxt.dog.openpgp-encrypted"]))
+    let extensions = Set(documents.flatMap { $0["CFBundleTypeExtensions"] as! [String] })
+    let expected = Set(ArchiveFormat.suffixes.map { String($0.split(separator: ".").last!) })
+    precondition(extensions == expected.union(["pgp", "gpg"]))
+    precondition(AssociatedFormat.pgp.flatMap(\.extensions) == ["pgp", "gpg"])
+
+    // Route a mixed Finder open event and check selection, preview and window reuse.
+    let archive = Bundle.main.bundleURL.deletingLastPathComponent().appendingPathComponent("Test.ZIP")
+    let encrypted = temp.appendingPathComponent("sample.gpg")
+    try! Data("fixture".utf8).write(to: encrypted)
+    settings.application(app, open: [encrypted, archive, encrypted])
+    settings.application(app, open: [archive])
+    let browsers = app.windows.filter { $0.representedURL == archive.standardizedFileURL }
+    let decryptors = app.windows.filter { $0.title == "OpenPGP 解密" }
+    precondition(browsers.count == 1 && decryptors.count == 1)
+    let browser = browsers[0]
+    waitForUI { archiveOutline(browser.contentView!)?.model.entries.count == 3 }
+    let outline = archiveOutline(browser.contentView!)!
+    outline.model.search = "hello"
+    waitForUI { outline.numberOfRows == 1 }
+    outline.selectRowIndexes([0], byExtendingSelection: false)
+    waitForUI { outline.model.previewText == "Dog archive preview" }
+    let preview = outline.model.previewURL!
+    browser.close()
+    decryptors[0].close()
+    waitForUI { !FileManager.default.fileExists(atPath: preview.path) }
+    precondition(FileManager.default.fileExists(atPath: archive.path))
     settings.setLoginEnabled(false)
     precondition(!settings.loginEnabled && login.status == .notRegistered)
     login.fail = true

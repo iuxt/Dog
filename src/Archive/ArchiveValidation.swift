@@ -3,6 +3,10 @@ import Darwin
 
 extension ArchiveService {
     static func validate(_ request: ArchiveRequest, password: String?) throws -> (first: URL, parent: URL) {
+        if let error = request.error { throw ArchiveError.failed(error) }
+        guard !request.deletesSourcesAfterSuccess || ![.extract, .autoExtract].contains(request.operation) else {
+            throw ArchiveError.invalidSelection
+        }
         guard request.operation != .compress else { throw ArchiveError.configurationRequired }
         if request.windowsSelfExtracting && (![.sevenZip, .encryptedSevenZip].contains(request.operation) || request.volumeSize != nil) {
             throw ArchiveError.failed("Windows 自解压文件仅支持不分卷的 7Z 格式。")
@@ -67,7 +71,8 @@ extension ArchiveService {
         }
     }
 
-    private static func testArchive(at archive: URL, operation: ArchiveOperation, password: String? = nil,
+    // Browser verification must preserve password errors for retries.
+    static func testArchive(at archive: URL, operation: ArchiveOperation, password: String? = nil,
                             progress: ArchiveProgress = ArchiveProgress()) throws {
         progress.setVerifying(true)
         defer { progress.setVerifying(false) }

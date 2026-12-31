@@ -16,6 +16,8 @@ extension FinderApp {
 final class FinderService: ObservableObject {
     let location: FinderLocation
     private var listener: FinderListener?
+    private var manage: (() -> Void)?
+    @Published private(set) var configurationLoaded = false
     @Published private(set) var config = FinderConfiguration()
     @Published private(set) var enabled = false
     @Published private(set) var issue: String?
@@ -24,6 +26,13 @@ final class FinderService: ObservableObject {
     init(location: FinderLocation = .current) { self.location = location }
 
     func start(manage: @escaping () -> Void) {
+        self.manage = manage
+        reload()
+    }
+
+    func reload() {
+        guard listener == nil, let manage else { return }
+        configurationLoaded = false
         do {
             if FileManager.default.fileExists(atPath: location.settings.path) {
                 config = try location.load()
@@ -31,6 +40,7 @@ final class FinderService: ObservableObject {
                 config.editor = FinderApp.editors.first { $0.url != nil } ?? config.editor
                 try location.save(config)
             }
+            configurationLoaded = true
             let plugin = Bundle.main.bundleURL.appendingPathComponent("Contents/PlugIns/DogFinder.appex")
             listener = try FinderListener(location: location, plugin: plugin) { [weak self] request in
                 Task { @MainActor in
@@ -39,6 +49,7 @@ final class FinderService: ObservableObject {
                     catch { self.report(error) }
                 }
             }
+            issue = nil
             refresh()
         } catch {
             issue = error.localizedDescription
@@ -46,9 +57,18 @@ final class FinderService: ObservableObject {
         }
     }
 
+    func resetAfterBackup() throws {
+        guard !configurationLoaded, listener == nil else { return }
+        let backup = location.directory.appendingPathComponent("menu-\(UUID()).json.bak")
+        try FileManager.default.copyItem(at: location.settings, to: backup)
+        try location.save(FinderConfiguration())
+        reload()
+    }
+
     func refresh() { enabled = FIFinderSyncController.isExtensionEnabled }
 
     func change(_ edit: (inout FinderConfiguration) -> Void) {
+        guard configurationLoaded else { return }
         var next = config
         edit(&next)
         do {
@@ -57,11 +77,14 @@ final class FinderService: ObservableObject {
         } catch { report(error) }
     }
 
-    func store(_ item: FinderTemplate, replacing id: UUID?, text: String, source: URL?) throws {
+    func store(_ item: FinderTemplate, replacing id: UUID?, text: String?, source: URL?) throws {
+        guard configurationLoaded else { throw FinderError("请先重新载入菜单配置。") }
+        guard let text else { throw FinderError("请先重新载入模板内容。") }
         config = try location.saveTemplate(item, replacing: id, text: text, source: source, in: config)
     }
 
     func delete(_ id: UUID) {
+        guard configurationLoaded else { return }
         change { $0.templates.removeAll { $0.id == id } }
         if !config.templates.contains(where: { $0.id == id }) {
             try? FileManager.default.removeItem(at: location.contentURL(id))

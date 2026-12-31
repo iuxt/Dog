@@ -74,7 +74,7 @@ enum FinderDigest: String, Codable, CaseIterable {
 enum FinderOperation: Codable, Hashable {
     case create(UUID), manage, terminal, editor, digest(FinderDigest), hidden(Bool)
 
-    case archive(ArchiveOperation), pgp(PGPAction)
+    case archive(ArchiveShortcut), pgp(PGPAction)
 
     var action: FinderAction {
         switch self {
@@ -83,7 +83,7 @@ enum FinderOperation: Codable, Hashable {
         case .editor: return .editor
         case .digest: return .checksum
         case .hidden: return .visibility
-        case .archive(let operation): return operation.isExtraction ? .extract : .compress
+        case .archive(let shortcut): return shortcut.action
         case .pgp: return .pgp
         }
     }
@@ -147,15 +147,28 @@ struct FinderConfiguration: Codable {
     var editor = FinderApp.editors[0]
     var templates = FinderTemplate.defaults
 
+    // Keep the default menu implicit until a shortcut has been customized.
+    private var archiveOverrides: ArchiveMenu?
+    var archiveMenu: ArchiveMenu {
+        get { archiveOverrides ?? ArchiveMenu() }
+        set { archiveOverrides = newValue }
+    }
+
     func actions(for target: FinderTarget) -> [FinderAction] {
-        order.filter { !disabled.contains($0) && $0.supports(target) }
+        order.filter { action in
+            guard !disabled.contains(action), action.supports(target) else { return false }
+            if action == .compress || action == .extract { return !archiveMenu.shortcuts(for: action).isEmpty }
+            return true
+        }
     }
 
     func accepts(_ request: FinderRequest) -> Bool {
         guard request.target.valid, actions(for: request.target).contains(request.operation.action) else { return false }
         if case .create(let id) = request.operation { return templates.contains { $0.id == id && $0.valid } }
         if case .pgp(let action) = request.operation { return action.supports(request.target.urls) }
-        if case .archive(let operation) = request.operation { return operation.isExtraction || ArchiveOperation.shortcuts.contains(operation) }
+        if case .archive(let shortcut) = request.operation {
+            return archiveMenu.shortcuts(for: shortcut.action).contains(shortcut)
+        }
         return true
     }
 }
@@ -196,8 +209,7 @@ enum ArchiveOperation: String, Sendable, Codable {
     case encryptedDmg = "compress-dmg-encrypted"
     case extract = "extract"
     case autoExtract = "auto-extract"
-
-    static let shortcuts: [Self] = [.compress, .zip, .sevenZip, .tarGzip, .encryptedZip, .encryptedSevenZip]
+    case extractAndDelete = "extract-and-delete"
 
     var title: String {
         switch self {
@@ -210,6 +222,7 @@ enum ArchiveOperation: String, Sendable, Codable {
         case .dmg, .encryptedDmg: "创建磁盘映像"
         case .extract: "解压到同名文件夹"
         case .autoExtract: "自动解压"
+        case .extractAndDelete: "解压后删除压缩包…"
         }
     }
 
@@ -224,7 +237,69 @@ enum ArchiveOperation: String, Sendable, Codable {
 
     var isEncryptedCompression: Bool { self == .encryptedZip || self == .encryptedSevenZip || self == .encryptedDmg }
     var isDiskImage: Bool { self == .dmg || self == .encryptedDmg }
-    var isExtraction: Bool { self == .extract || self == .autoExtract }
+    var isExtraction: Bool { self == .extract || self == .autoExtract || self == .extractAndDelete }
+}
+
+/// Finder exposes only complete workflows. Disk images and additional options
+/// are chosen in the compression window, never supplied in a Finder request.
+enum ArchiveShortcut: String, Codable, CaseIterable, Identifiable {
+    case compress, zip, sevenZip, tarGzip, encryptedZip, encryptedSevenZip
+    case separateZip, separateSevenZip
+    case zipAndDelete, sevenZipAndDelete, separateZipAndDelete, separateSevenZipAndDelete
+    case browse, autoExtract, extract, extractAndDelete
+
+    var id: Self { self }
+    var operation: ArchiveOperation? {
+        switch self {
+        case .compress: .compress
+        case .zip, .separateZip, .zipAndDelete, .separateZipAndDelete: .zip
+        case .sevenZip, .separateSevenZip, .sevenZipAndDelete, .separateSevenZipAndDelete: .sevenZip
+        case .tarGzip: .tarGzip
+        case .encryptedZip: .encryptedZip
+        case .encryptedSevenZip: .encryptedSevenZip
+        case .browse: nil
+        case .autoExtract: .autoExtract
+        case .extract: .extract
+        case .extractAndDelete: .extractAndDelete
+        }
+    }
+
+    var action: FinderAction { operation?.isExtraction == false ? .compress : .extract }
+    var separately: Bool {
+        [.separateZip, .separateSevenZip, .separateZipAndDelete, .separateSevenZipAndDelete].contains(self)
+    }
+    var deletesSources: Bool {
+        [.zipAndDelete, .sevenZipAndDelete, .separateZipAndDelete, .separateSevenZipAndDelete, .extractAndDelete].contains(self)
+    }
+
+    var title: String {
+        switch self {
+        case .separateZip: "分别压缩为 ZIP"
+        case .separateSevenZip: "分别压缩为 7Z"
+        case .zipAndDelete: "压缩为 ZIP 后删除原件…"
+        case .sevenZipAndDelete: "压缩为 7Z 后删除原件…"
+        case .separateZipAndDelete: "分别压缩为 ZIP 后删除原件…"
+        case .separateSevenZipAndDelete: "分别压缩为 7Z 后删除原件…"
+        default: operation?.title ?? "打开压缩包…"
+        }
+    }
+
+    var icon: String? {
+        if deletesSources { return "trash" }
+        if self == .browse { return "doc.zipper" }
+        if separately { return "square.stack" }
+        return operation?.isEncryptedCompression == true ? "lock" : nil
+    }
+}
+
+struct ArchiveMenu: Codable, Equatable {
+    var order = ArchiveShortcut.allCases
+    var disabled = Set(ArchiveShortcut.allCases.filter(\.deletesSources))
+    var grouped = true
+
+    func shortcuts(for action: FinderAction) -> [ArchiveShortcut] {
+        order.filter { $0.action == action && !disabled.contains($0) }
+    }
 }
 
 /// Shared with Finder so extraction is offered only for recognized archives.

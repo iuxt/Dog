@@ -11,6 +11,10 @@ extension ArchiveService {
         let ext: String
         let arguments: [String]
         let useSevenZip: Bool
+        if request.operation.isDiskImage {
+            let image = try createDiskImage(request, settings: settings, password: password, staging: staging, progress: progress)
+            return (image, request.urls.count == 1 ? first.lastPathComponent : "归档", ".dmg")
+        }
         if request.operation.isExtraction {
             result = staging.appendingPathComponent("contents", isDirectory: true)
             try fm.createDirectory(at: result, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
@@ -33,26 +37,25 @@ extension ArchiveService {
             result = staging.appendingPathComponent("archive." + request.operation.fileExtension)
             name = request.urls.count == 1 ? first.lastPathComponent : "归档"
             ext = request.windowsSelfExtracting ? ".exe" : "." + request.operation.fileExtension
+            let filters = try prepareInputs(request.urls, staging: staging, tar: !useSevenZip,
+                                            settings: settings, progress: progress)
             // ./ also prevents bsdtar's special @archive syntax and options
             // from interpreting filenames such as @file or -file.
             if useSevenZip {
                 let isZIP = request.operation == .zip || request.operation == .encryptedZip
                 let formatOptions = [isZIP ? "-tzip" : "-t7z", "-mmt=\(settings.effectiveThreadCount)"]
                 let encryption = request.operation.isEncryptedCompression
-                    ? (isZIP ? ["-mem=AES256", "-p"]
+                    ? (isZIP ? [request.zipUsesAES256 ? "-mem=AES256" : "-mem=ZipCrypto", "-p"]
                        : [request.encryptFileNames ? "-mhe=on" : "-mhe=off", "-p"]) : []
                 let level = request.compressionLevel.map { ["-mx=\($0.rawValue)"] } ?? []
-                // Selection paths are literal. Enable wildcards only for the exclusion switches.
-                let exclusions = settings.exclusionPatterns.map { "-xrw!" + $0 }
                 let volumes = request.volumeSize.map { ["-v\($0)b"] } ?? []
                 let solid = request.solid.map { [$0 ? "-ms=on" : "-ms=off"] } ?? []
-                arguments = ["a"] + formatOptions + encryption + level + exclusions + volumes + solid + ["-spd", "-snl", "-y", "-bsp1", "-bb0", "-sccUTF-8", result.path, "--"]
+                arguments = ["a"] + formatOptions + encryption + level + filters + volumes + solid + ["-spd", "-snl", "-y", "-bsp1", "-bb0", "-sccUTF-8", result.path, "--"]
                     + request.urls.map { "./" + $0.lastPathComponent }
             } else {
-                let exclusions = settings.exclusionPatterns.flatMap { ["--exclude", $0] }
                 let metadata = settings.excludeMacResourceFiles ? ["--no-mac-metadata", "--no-xattrs"] : []
-                arguments = ["-cvf", "-", "--format", "pax"] + exclusions + metadata + ["-C", parent.path, "--"]
-                    + request.urls.map { "./" + $0.lastPathComponent }
+                let inputs = filters.isEmpty ? ["--"] + request.urls.map { "./" + $0.lastPathComponent } : filters
+                arguments = ["-cvf", "-", "--format", "pax"] + metadata + ["-C", parent.path] + inputs
             }
         }
         if request.operation == .tarGzip {
@@ -71,6 +74,31 @@ extension ArchiveService {
                     password: useSevenZip ? password : nil, progress: progress)
         }
         return (result, name, ext)
+    }
+
+    /// The caller validates the selected subtree and supplies a private directory.
+    static func extractEntries(at archive: URL, paths: [String], to directory: URL, password: String?, progress: ArchiveProgress) throws {
+        // Bound each argument vector even when the entire outline is selected.
+        var batch: [String] = []
+        var bytes = 0
+        func runBatch() throws {
+            try Task.checkCancellation()
+            try SevenZip.withSelection(batch) { options, names in
+                let arguments = ["x", "-y", "-spd", "-ssc", "-bsp1", "-bb0", "-sccUTF-8", "-snld0", "-o" + directory.path]
+                try run(executable: SevenZip.executableURL(), arguments: arguments + options + ["--", archive.path] + names,
+                        directory: archive.deletingLastPathComponent(), password: password, progress: progress)
+            }
+        }
+        for path in paths {
+            if bytes >= 64 * 1024 {
+                try runBatch()
+                batch.removeAll(keepingCapacity: true)
+                bytes = 0
+            }
+            batch.append(path)
+            bytes += path.utf8.count + 16
+        }
+        if !batch.isEmpty { try runBatch() }
     }
 
     /// pigz 2.8 writes a standard single-entry DEFLATE ZIP, but not ZIP64 or

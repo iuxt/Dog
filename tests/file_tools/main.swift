@@ -31,6 +31,24 @@ func archives(root: URL, source: URL, data: Data) async throws {
         try checkData(output.appendingPathComponent("目录/nested.txt"), data)
         precondition(!FileManager.default.fileExists(atPath: output.appendingPathComponent("目录/.DS_Store").path))
     }
+    let omit = root.appendingPathComponent("a.log")
+    try data.write(to: omit)
+    try data.write(to: folder.appendingPathComponent("b.log"))
+    try data.write(to: folder.appendingPathComponent("keep.log"))
+    let settings = ArchiveCompressionSettings(excludeFiles: true, exclusionList: "[ab].log\n*.txt")
+    for operation in [ArchiveOperation.zip, .sevenZip, .tarGzip] {
+        let request = ArchiveRequest(operation: operation, urls: [omit, folder])
+        let archive = try await ArchiveService.perform(request, settings: settings)
+        let extracted = try await ArchiveService.perform(.init(operation: .extract, urls: [archive]))
+        try checkData(extracted.appendingPathComponent("目录/keep.log"), data)
+        for path in ["a.log", "目录/b.log", "目录/nested.txt"] {
+            precondition(!FileManager.default.fileExists(atPath: extracted.appendingPathComponent(path).path), path)
+        }
+        do {
+            _ = try await ArchiveService.perform(.init(operation: operation, urls: [omit]), settings: settings)
+            fatalError("published empty archive")
+        } catch ArchiveError.allExcluded {}
+    }
     for (name, fixture) in EncryptedRARFixtures.archives {
         let rar = root.appendingPathComponent(name)
         try fixture.write(to: rar)
@@ -73,6 +91,7 @@ func pgp(root: URL, source: URL, data: Data) async throws {
     try await PGPService.importKeys(from: key, home: other)
     let publicKeys = try await PGPService.keys(home: other)
     precondition(publicKeys.count == 1 && !publicKeys[0].hasSecret && publicKeys[0].canEncrypt)
+    try await pgpKeyManagement(root: root, publicKeyFile: key, fingerprint: id)
     let job = PGPEncryptionJob.make(files: [source], separately: true, format: .asc)[0]
     let message = try await PGPService.encrypt(job, recipients: [id], home: other)
     precondition(PGPEncryptedFile.matches(message) && !PGPEncryptedFile.matches(key))
@@ -106,6 +125,65 @@ func pgp(root: URL, source: URL, data: Data) async throws {
     try checkData(source, data)
 }
 
+func independentOutputs(root: URL, source: URL) {
+    let suite = "iuxt.dog.tests.\(UUID())"
+    let defaults = UserDefaults(suiteName: suite)!
+    defer { defaults.removePersistentDomain(forName: suite) }
+    defaults.set("pgp", forKey: PGPOutputFormat.preferenceKey)
+    var first = PGPOutputOptions(defaults: defaults)
+    var second = PGPOutputOptions(defaults: defaults)
+    let chosen = root.appendingPathComponent("custom.pgp")
+    first.outputFile = chosen
+    second.outputFile = chosen
+    second.format = .asc
+    defaults.set("gpg", forKey: PGPOutputFormat.preferenceKey)
+    let job = first.jobs(files: [source], detachedSignature: false)[0]
+    precondition(job.destination == chosen && job.format == .pgp)
+    precondition(second.outputFile == nil && second.format == .asc)
+    precondition(PGPOutputOptions(defaults: defaults).format == .gpg)
+}
+
+@MainActor
+func terminateDuringDecryption(root: URL) async throws {
+    let tasks = FileToolTasks.shared
+    let home = root.appendingPathComponent("private")
+    let source = root.appendingPathComponent("large.bin")
+    try Data(count: 64 * 1024 * 1024).write(to: source)
+    let job = PGPEncryptionJob.make(files: [source], separately: true)[0]
+    let encrypted = try await PGPService.protect(job, options: .init(password: "temporary"), home: home)
+    let fm = FileManager.default
+    let decrypt = tasks.start {
+        do {
+            _ = try await PGPService.decrypt(encrypted, passphrase: "temporary", home: home)
+            fatalError("quit did not cancel decryption")
+        } catch is CancellationError {} catch { fatalError(error.localizedDescription) }
+    }
+    let model = ArchiveViewModel(requests: [.init(operation: .zip, urls: [source])],
+                                 performArchive: { _, _, _, _ in
+        try await Task.sleep(for: .seconds(20))
+        fatalError("quit did not cancel archive")
+    })
+    model.start()
+    let deadline = Date().addingTimeInterval(10)
+    while true {
+        let files = try fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
+        if files.contains(where: { $0.lastPathComponent.hasPrefix(".dog-pgp-") &&
+            fm.fileExists(atPath: $0.appendingPathComponent("plaintext").path) }) { break }
+        precondition(Date() < deadline)
+        try await Task.sleep(for: .milliseconds(1))
+    }
+    await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+        let waiting = tasks.cancelForTermination {
+            let files = try! fm.contentsOfDirectory(atPath: root.path)
+            precondition(!files.contains { $0.hasPrefix(".dog-") })
+            precondition(!model.isRunning && decrypt.isCancelled)
+            done.resume()
+        }
+        precondition(waiting)
+    }
+    precondition(!tasks.cancelForTermination { fatalError("duplicate termination reply") })
+}
+
 @main
 struct FileToolTests {
     static func main() async throws {
@@ -113,8 +191,12 @@ struct FileToolTests {
         let source = root.appendingPathComponent("-测试 [1] *.bin")
         let data = Data((0..<8192).map { UInt8(truncatingIfNeeded: $0) })
         try data.write(to: source)
+        independentOutputs(root: root, source: source)
         try await archives(root: root, source: source, data: data)
+        try await archiveSafetyTests(root)
+        try await testArchiveBrowser(in: root)
         try await pgp(root: root, source: source, data: data)
+        try await terminateDuringDecryption(root: root)
         let files = try FileManager.default.contentsOfDirectory(atPath: root.path)
         precondition(!files.contains { $0.hasPrefix(".dog-") })
         print("File tools passed")

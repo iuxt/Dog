@@ -1,5 +1,7 @@
+import Darwin
 import Foundation
 
+/// Helpers shared by compression, extraction, directory listing and preview.
 enum SevenZip {
     static func executableURL() throws -> URL {
         let url = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/7zz")
@@ -9,5 +11,107 @@ enum SevenZip {
 
     static func handlesExtraction(of url: URL) -> Bool {
         ["zip", "zip.001", "zipx", "7z", "7z.001", "rar", "jar", "war", "apk", "ipa", "xpi"].contains(ArchiveFormat.suffix(for: url) ?? "")
+    }
+
+    /// Process converts arguments to the filesystem's decomposed spelling.
+    /// Send names that would change through a private, literal UTF-8 list.
+    static func withSelection<T>(_ paths: [String],
+                                 run: ([String], [String]) throws -> T) throws -> T {
+        var literal: [String] = []
+        var listed: [String] = []
+        for path in paths {
+            if path.utf8.elementsEqual(path.decomposedStringWithCanonicalMapping.utf8) {
+                literal.append(path)
+            } else {
+                guard !path.utf8.contains(10), !path.utf8.contains(13) else { throw ArchiveReadError.entryUnavailable }
+                listed.append(path)
+            }
+        }
+        guard !listed.isEmpty else { return try run([], literal) }
+        let fm = FileManager.default
+        let directory = fm.temporaryDirectory.appendingPathComponent("dog-selection-\(UUID())", isDirectory: true)
+        try fm.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        defer { try? fm.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("names")
+        try Data(listed.joined(separator: "\n").utf8).write(to: file, options: .withoutOverwriting)
+        return try run(["-scsUTF-8", "-i@" + file.path], literal)
+    }
+
+    static func capture(url: URL, arguments: [String], password: String?, progress: ArchiveProgress,
+                        limit: Int = 32 * 1_024 * 1_024, overflow: ArchiveReadError = .listingTooLarge) throws -> Data {
+        let process = Process()
+        process.executableURL = try executableURL()
+        process.arguments = arguments
+        process.currentDirectoryURL = url.deletingLastPathComponent()
+        process.environment = ["PATH": "/usr/bin:/bin", "LANG": "en_US.UTF-8"]
+        let output = Pipe(), diagnostics = Pipe(), input = Pipe()
+        process.standardOutput = output
+        process.standardError = diagnostics
+        if let password { try input.fileHandleForWriting.write(contentsOf: Data((password + "\n").utf8)) }
+        try input.fileHandleForWriting.close()
+        process.standardInput = input
+        defer {
+            try? input.fileHandleForReading.close()
+            try? output.fileHandleForReading.close()
+            try? output.fileHandleForWriting.close()
+            try? diagnostics.fileHandleForReading.close()
+            try? diagnostics.fileHandleForWriting.close()
+        }
+        try progress.launch(process)
+        try output.fileHandleForWriting.close()
+        try diagnostics.fileHandleForWriting.close()
+        let drain = DispatchGroup()
+        drain.enter()
+        // A concurrent batch can occupy every cooperative worker while reading
+        // stdout. Give stderr its own thread so draining cannot be starved by
+        // those workers waiting for this group to finish.
+        let drainThread = Thread {
+            defer { drain.leave() }
+            var buffer = [UInt8](repeating: 0, count: 8_192)
+            while true {
+                let count = Darwin.read(diagnostics.fileHandleForReading.fileDescriptor, &buffer, buffer.count)
+                if count < 0 && errno == EINTR { continue }
+                guard count > 0 else { break }
+                progress.append(Data(buffer.prefix(count)))
+            }
+        }
+        drainThread.qualityOfService = .userInitiated
+        drainThread.start()
+        var result = Data()
+        do {
+            var buffer = [UInt8](repeating: 0, count: 32_768)
+            while true {
+                let count = Darwin.read(output.fileHandleForReading.fileDescriptor, &buffer, buffer.count)
+                if count == 0 { break }
+                if count < 0 {
+                    if errno == EINTR { continue }
+                    throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+                }
+                guard result.count + count <= limit else {
+                    throw overflow
+                }
+                result.append(contentsOf: buffer.prefix(count))
+            }
+            process.waitUntilExit()
+            drain.wait()
+            try progress.finish()
+            guard process.terminationStatus == 0 else {
+                let text = progress.detail + String(decoding: result.prefix(4_096), as: UTF8.self)
+                if progress.passwordFailure || text.localizedCaseInsensitiveContains("password")
+                    || (password == nil && process.terminationStatus == 255) {
+                    throw password == nil ? ArchiveError.passwordRequired : ArchiveError.incorrectPassword
+                }
+                throw ArchiveError.failed(progress.detail)
+            }
+            try Task.checkCancellation()
+            return result
+        } catch {
+            progress.cancel()
+            // No reader remains on overflow. Unblock a helper still writing a full pipe.
+            try? output.fileHandleForReading.close()
+            process.waitUntilExit()
+            drain.wait()
+            throw error
+        }
     }
 }

@@ -26,6 +26,26 @@ enum PGPOutputFormat: String, CaseIterable, Sendable {
     }
 }
 
+/// Each open window takes a snapshot of the defaults and owns its destination.
+struct PGPOutputOptions {
+    var format: PGPOutputFormat {
+        didSet { if oldValue != format { outputFile = nil } }
+    }
+    var separately: Bool
+    var outputFile: URL?
+    var outputDirectory: URL?
+
+    init(defaults: UserDefaults = .standard) {
+        format = defaults.string(forKey: PGPOutputFormat.preferenceKey).flatMap(PGPOutputFormat.init(rawValue:)) ?? .defaultFormat
+        separately = defaults.object(forKey: PGPOutputFormat.separateFilesKey) as? Bool ?? PGPOutputFormat.defaultSeparately
+    }
+
+    func jobs(files: [URL], detachedSignature: Bool) -> [PGPEncryptionJob] {
+        PGPEncryptionJob.make(files: files, separately: separately, format: format, detachedSignature: detachedSignature,
+                              outputFile: outputFile, outputDirectory: outputDirectory)
+    }
+}
+
 struct PGPEncryptionJob: Sendable {
     let files: [URL]
     let destination: URL
