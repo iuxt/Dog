@@ -1,4 +1,5 @@
 import Foundation
+import zlib
 
 enum ArchiveBrowserService {
     static let previewLimit = 64 * 1_024 * 1_024
@@ -14,14 +15,13 @@ enum ArchiveBrowserService {
     }
 
     static func preview(_ url: URL, entry: ArchiveEntry, password: String? = nil,
-                        encoding: ArchiveNameEncoding = .automatic, progress: ArchiveProgress = ArchiveProgress()) async throws -> Data {
+                        encoding: ArchiveNameEncoding = .automatic, verifiedZIP: ArchiveEditor? = nil,
+                        progress: ArchiveProgress = ArchiveProgress()) async throws -> Data {
         try await withTaskCancellationHandler {
             try ArchiveReader.validate(url, password: password)
             guard entry.canPreview else { throw ArchiveReadError.entryUnavailable }
             guard entry.size <= previewLimit else { throw ArchiveReadError.previewTooLarge }
-            return try ArchiveReader.readEntries(at: url, paths: [entry.path], encoding: encoding) {
-                try SystemArchiveReader.read(url, entry: entry, limit: previewLimit, encoding: encoding, password: password)
-            } sevenZip: { paths in
+            func readWithSevenZip(_ paths: [String]) throws -> Data {
                 // stdout only: archive paths never become filesystem destinations.
                 // -spd disables wildcard expansion, so a literal '*' selects one entry.
                 let data = try SevenZip.withSelection(paths) { options, names in
@@ -32,6 +32,21 @@ enum ArchiveBrowserService {
                 guard data.count == entry.size else { throw ArchiveReadError.entryUnavailable }
                 return data
             }
+
+            // For large, reconciled ZIPs, avoid walking all preceding headers.
+            // Fall back to the original reader on any mismatch or helper error.
+            if let verifiedZIP, verifiedZIP.url == url, url.pathExtension.lowercased() == "zip",
+               encoding == .automatic, !entry.encrypted, let crc = entry.crc,
+               (try? ArchiveEditor.Stamp(url)) == verifiedZIP.stamp,
+               let data = try? readWithSevenZip([entry.path]),
+               (try? ArchiveEditor.Stamp(url)) == verifiedZIP.stamp {
+                let actual = data.withUnsafeBytes { crc32(0, $0.bindMemory(to: Bytef.self).baseAddress, uInt($0.count)) }
+                if String(format: "%08X", UInt32(actual)) == crc { return data }
+            }
+            try Task.checkCancellation()
+            return try ArchiveReader.readEntries(at: url, paths: [entry.path], encoding: encoding, system: {
+                try SystemArchiveReader.read(url, entry: entry, limit: previewLimit, encoding: encoding, password: password)
+            }, sevenZip: readWithSevenZip)
         } onCancel: { progress.cancel() }
     }
 }

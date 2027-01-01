@@ -81,7 +81,7 @@ struct ArchiveCompressionSettings: Sendable {
             + (excludeMacResourceFiles ? "\n.DS_Store\n__MACOSX\n._*" : "")
         var seen = Set<String>()
         return list.components(separatedBy: .newlines).compactMap { line in
-            let pattern = line.trimmingCharacters(in: .whitespaces)
+            let pattern = line.trimmingCharacters(in: .whitespaces).precomposedStringWithCanonicalMapping
             guard !pattern.isEmpty, !pattern.contains("\0"), seen.insert(pattern).inserted else { return nil }
             return pattern
         }

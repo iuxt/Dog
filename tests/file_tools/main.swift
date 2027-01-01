@@ -195,6 +195,7 @@ struct FileToolTests {
         try await archives(root: root, source: source, data: data)
         try await archiveSafetyTests(root)
         try await testArchiveBrowser(in: root)
+        try await testArchiveMetadata(root)
         try await pgp(root: root, source: source, data: data)
         try await terminateDuringDecryption(root: root)
         let files = try FileManager.default.contentsOfDirectory(atPath: root.path)

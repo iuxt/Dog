@@ -83,6 +83,17 @@ struct FileDeletionSnapshot: Sendable {
         self.pathBytes = pathBytes
     }
 
+    // File size and CRC cover only the data fork. If a resource fork cannot be
+    // inspected, neither replacing an archive entry nor deleting its source is safe.
+    func hasNoResourceForks() throws -> Bool {
+        for (url, info) in nodes where info.isRegularFile {
+            try Task.checkCancellation()
+            let length = getxattr(url.path, "com.apple.ResourceFork", nil, 0, 0, XATTR_NOFOLLOW)
+            guard length == 0 || (length == -1 && errno == ENOATTR) else { return false }
+        }
+        return true
+    }
+
     func removeUnchanged(protectedPaths: Set<[String]>) throws {
         for source in sources {
             let path = source.standardizedFileURL.resolvingSymlinksInPath().pathComponents.map { $0.lowercased() }

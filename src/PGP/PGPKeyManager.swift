@@ -36,13 +36,16 @@ final class PGPKeyManager: ObservableObject {
     }
 
     func refresh(selecting fingerprint: String? = nil) {
-        run {
-            if let fingerprint {
+        run(reload: false) {
+            await self.reloadKeys()
+            guard self.loadError == nil else { return }
+            self.problem = nil
+            self.feedback = nil
+            if let fingerprint, self.keys.contains(where: { $0.id == fingerprint }) {
                 self.search = ""
                 self.filter = .all
                 self.selection = [fingerprint]
                 self.feedback = "已生成密钥对。"
-                self.problem = nil
             }
         }
     }
@@ -89,15 +92,20 @@ final class PGPKeyManager: ObservableObject {
                 feedback = nil
                 problem = error.localizedDescription
             }
-            guard reload, !Task.isCancelled else { return }
-            do {
-                keys = try await PGPService.keys(home: home)
-                loadError = nil
-            } catch {
-                keys = []
-                loadError = error.localizedDescription
-            }
-            filterRows()
+            if reload && !Task.isCancelled { await reloadKeys() }
         }
+    }
+
+    // Reloading after an import must preserve any per-file failures. Only an
+    // explicit refresh replaces the outcome of the previous operation.
+    private func reloadKeys() async {
+        do {
+            keys = try await PGPService.keys(home: home)
+            loadError = nil
+        } catch {
+            keys = []
+            loadError = error.localizedDescription
+        }
+        filterRows()
     }
 }

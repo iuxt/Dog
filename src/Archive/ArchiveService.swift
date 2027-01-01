@@ -75,7 +75,8 @@ enum ArchiveService {
                         let entries = request.operation.isDiskImage
                             ? try diskImageEntries(archive, password: password, progress: progress)
                             : try await ArchiveReader.list(archive, password: password)
-                        try sources.requireCoverage(in: entries, relativeTo: first.deletingLastPathComponent())
+                        try sources.requireCoverage(in: entries, relativeTo: first.deletingLastPathComponent(),
+                                                    excluding: patterns)
                     }
                 } catch is CancellationError {
                     throw CancellationError()

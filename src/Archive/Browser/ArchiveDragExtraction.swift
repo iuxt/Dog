@@ -26,6 +26,8 @@ enum ArchiveDragExtraction {
                 try fm.createDirectory(at: contents, withIntermediateDirectories: false)
                 try SystemArchiveReader.extract(archive, entries: selected, to: contents, encoding: encoding, password: password)
             } sevenZip: { paths in
+                // A 7-Zip codec fallback cannot restore AppleDouble or PAX forks.
+                guard !selected.contains(where: \.hasResourceFork) else { throw ArchiveReadError.resourceForkUnavailable }
                 // A codec fallback can happen after writing earlier entries.
                 if fm.fileExists(atPath: contents.path) { try fm.removeItem(at: contents) }
                 try fm.createDirectory(at: contents, withIntermediateDirectories: false)

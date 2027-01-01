@@ -4,7 +4,7 @@ import Combine
 @MainActor
 final class ArchiveBrowserModel: ObservableObject {
     let url: URL
-    @Published private(set) var entries: [ArchiveEntry] = []
+    var entries: [ArchiveEntry] { index.entries }
     @Published private(set) var loading = false
     @Published private(set) var error: String?
     @Published private var archiveNeedsPassword = false
@@ -39,10 +39,11 @@ final class ArchiveBrowserModel: ObservableObject {
     @Published var selectedIDs: [String] = [] {
         didSet {
             selectedFolderPaths = Set(selectedIDs.compactMap { id in
-                guard let entry = index.byID[id], entry.isDirectory else { return nil }
+                guard let entry = index[id], entry.isDirectory else { return nil }
                 return entry.normalizedPath
             })
             guard selectedIDs != oldValue else { return }
+            if passwordRetry != nil { clearActionResult() }
             // Invalidate the old preview synchronously, before handling a double click.
             resetPreview(keepingContent: showsPreview && selection != nil)
             if showsPreview { showPreview() }
@@ -55,7 +56,7 @@ final class ArchiveBrowserModel: ObservableObject {
     @Published private(set) var encoding: ArchiveNameEncoding = .automatic
     private var dragTasks: [UUID: Task<Void, Never>] = [:]
 
-    private var index = ArchiveBrowserIndex()
+    @Published private var index = ArchiveBrowserIndex()
     private var searchTask: Task<Void, Never>?
     private var password: String?
     private var task: Task<Void, Never>?
@@ -70,16 +71,30 @@ final class ArchiveBrowserModel: ObservableObject {
     @Published private(set) var verificationPassed = false
     @Published private(set) var verificationError: String?
     private var verificationTask: Task<Void, Never>?
-    private var verificationNeedsPassword = false
+    private enum PasswordRetry {
+        case verify
+        case extract(selection: [ArchiveEntry]?, destination: URL?,
+                     reveal: @MainActor ([URL]) -> Void, closeWindow: () -> Void)
+    }
+    @Published private var passwordRetry: PasswordRetry?
+    var unlockTitle: String {
+        switch passwordRetry {
+        case .verify: "解锁并校验"
+        case .extract: "解锁并解压"
+        case nil: "解锁"
+        }
+    }
     private var extractionTask: Task<Void, Never>?
     private var dragExtractionTask: Task<Void, Never>?
+    @Published private(set) var checkingEditability = false
+    private var inspectionTask: Task<Void, Never>?
     private var editor: ArchiveEditor?
     private var editTask: Task<Void, Never>?
     @Published private(set) var editing = false
     @Published var actionNotice: String?
     var busy: Bool { loading || editing || extracting || dragExtracting || verifying }
     var canEdit: Bool { !closed && !busy && editor != nil && error == nil && !needsPassword }
-    var selectedEntries: [ArchiveEntry] { selectedIDs.compactMap { index.byID[$0] } }
+    var selectedEntries: [ArchiveEntry] { selectedIDs.compactMap { index[$0] } }
 
     init(url: URL) {
         self.url = url
@@ -114,7 +129,7 @@ final class ArchiveBrowserModel: ObservableObject {
         filter = .all
     }
 
-    var selectedEntry: ArchiveEntry? { selection.flatMap { index.byID[$0] } }
+    var selectedEntry: ArchiveEntry? { selection.flatMap { index[$0] } }
 
     func changeEncoding(_ value: ArchiveNameEncoding) {
         guard !closed, !busy, value != encoding else { return }
@@ -123,7 +138,10 @@ final class ArchiveBrowserModel: ObservableObject {
         reload()
     }
 
-    func reload() { load(password: password) }
+    func reload() {
+        passwordRetry = nil
+        load(password: password)
+    }
 
     private func updateVisibleEntries() {
         searchTask?.cancel()
@@ -138,7 +156,7 @@ final class ArchiveBrowserModel: ObservableObject {
         let filter = self.filter
         searchTask = FileToolTasks.shared.start { [weak self] in
             do {
-                if !query.isEmpty { try await Task.sleep(for: .milliseconds(120)) }
+                if !query.isEmpty { try await Task.sleep(for: .milliseconds(80)) }
                 let outline = try await snapshot.outline(folder: "", query: query, filter: filter, sortOrder: sortOrder)
                 try Task.checkCancellation()
                 self?.applyOutline(outline)
@@ -148,7 +166,7 @@ final class ArchiveBrowserModel: ObservableObject {
 
     // Keep the directory's original ID for selection. The expansion keys are
     // normalized paths, shared by synthetic folders and names ending in "/".
-    private func applyOutline(_ next: ArchiveBrowserOutline) {
+    private func applyOutline(_ next: ArchiveBrowserOutline, revealSelection: Bool = false) {
         let restoringTree = outline.children.isEmpty && !next.children.isEmpty
         outline = next
         if isFiltering {
@@ -162,7 +180,7 @@ final class ArchiveBrowserModel: ObservableObject {
             openedInitialTree = true
             if next.roots.count == 1, root.isDirectory { expandedFolders.insert(root.normalizedPath) }
         }
-        if restoringTree, !selectedIDs.isEmpty {
+        if (restoringTree || revealSelection), !selectedIDs.isEmpty {
             var expanded = expandedFolders
             for entry in selectedEntries {
                 var path = entry.normalizedPath
@@ -181,13 +199,13 @@ final class ArchiveBrowserModel: ObservableObject {
         } else {
             expandedFolders.remove(folder)
             let prefix = folder + "/"
-            selectedIDs.removeAll { index.byID[$0]?.normalizedPath.hasPrefix(prefix) == true }
+            selectedIDs.removeAll { index[$0]?.normalizedPath.hasPrefix(prefix) == true }
         }
     }
 
     func setAllExpanded(_ expanded: Bool) {
         expandedFolders = expanded ? Set(outline.children.keys.filter { !$0.isEmpty }) : []
-        if !expanded { selectedIDs.removeAll { index.byID[$0]?.parent != "" } }
+        if !expanded { selectedIDs.removeAll { index[$0]?.parent != "" } }
     }
 
     func select(_ ids: [String]) {
@@ -198,13 +216,15 @@ final class ArchiveBrowserModel: ObservableObject {
     func load(password: String? = nil, selecting path: String? = nil) {
         guard !closed, !editing, !verifying, !extracting, !dragExtracting else { return }
         task?.cancel()
+        inspectionTask?.cancel()
+        checkingEditability = false
         editor = nil
         actionNotice = nil
         let retryQuickLook = previewNeedsPassword && quickLookRequested && password != nil ? selection : nil
+        let retry = password == nil ? nil : passwordRetry
         resetPreview()
         self.password = password
-        clearVerificationResult()
-        clearExtractionError()
+        clearActionResult()
         error = nil; archiveNeedsPassword = false; loading = true
         task = FileToolTasks.shared.start { [weak self] in
             guard let self else { return }
@@ -212,24 +232,24 @@ final class ArchiveBrowserModel: ObservableObject {
                 let stamp = try? ArchiveEditor.Stamp(url)
                 let listed = try await ArchiveReader.list(url, password: password, encoding: encoding)
                 try Task.checkCancellation()
-                let inspection = await ArchiveEditor.inspect(url, listed: listed, stamp: stamp, encoding: encoding)
-                let built = try await ArchiveBrowserIndex.build(inspection.entries)
+                let built = try await ArchiveBrowserIndex.build(listed)
                 try Task.checkCancellation()
                 // Keep the old table mounted until the new sorted/filtered rows
                 // and selection are ready together after an edit.
                 let refreshed = try await refreshedOutline(built)
                 try Task.checkCancellation()
                 searchTask?.cancel()
-                editor = inspection.editor
                 index = built
-                entries = built.entries
                 fileCount = built.entries.lazy.filter { !$0.isDirectory }.count
                 folderCount = built.entries.count - fileCount
                 archiveSize = Int64((try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
-                applyOutline(refreshed)
+                // Resolve the rename before filtering so a hidden row cannot stay selected.
                 if let path {
-                    let id = built.byID[path]?.id ?? built.byID[path + "/"]?.id
-                    selection = id
+                    selection = built[path]?.id ?? built[path + "/"]?.id
+                }
+                applyOutline(refreshed, revealSelection: path != nil)
+                if let stamp, encoding == .automatic, ["zip", "7z"].contains(ArchiveFormat.suffix(for: url)) {
+                    inspectForEditing(listed, stamp: stamp)
                 }
             } catch is CancellationError { return }
             catch {
@@ -239,10 +259,36 @@ final class ArchiveBrowserModel: ObservableObject {
                    [.passwordRequired, .incorrectPassword, .invalidPassword].contains(archiveError) { archiveNeedsPassword = true }
             }
             loading = false
-            selectedIDs = error == nil ? selectedIDs.filter { self.index.byID[$0] != nil } : []
+            selectedIDs = error == nil ? selectedIDs.filter { self.index[$0] != nil } : []
             if let retryQuickLook, retryQuickLook == selection { openQuickLook() }
             else if selectedEntry != nil { showPreview() }
-            if error == nil, verificationNeedsPassword, password != nil { verify() }
+            guard error == nil else {
+                if archiveNeedsPassword { passwordRetry = retry }
+                return
+            }
+            switch retry {
+            case .verify: verify()
+            case let .extract(selection, destination, reveal, closeWindow):
+                extract(selection: selection, destination: destination, reveal: reveal, closeWindow: closeWindow)
+            case nil: break
+            }
+        }
+    }
+
+    // Browsing and extraction use the original reader. Only edits and the
+    // extra ZIP metadata depend on the second, independent directory check.
+    private func inspectForEditing(_ listed: [ArchiveEntry], stamp: ArchiveEditor.Stamp) {
+        checkingEditability = true
+        inspectionTask = FileToolTasks.shared.start { [weak self, url, index] in
+            let inspection = await ArchiveEditor.inspect(url, listed: listed, stamp: stamp, encoding: .automatic)
+            guard let self, !Task.isCancelled else { return }
+            let updated = url.pathExtension.lowercased() == "zip"
+                ? try? await index.applyingMetadata(inspection.entries) : index
+            guard !Task.isCancelled else { return }
+            defer { checkingEditability = false }
+            guard let updated, (try? ArchiveEditor.Stamp(url)) == stamp else { return }
+            self.index = updated
+            editor = inspection.editor
         }
     }
 
@@ -274,7 +320,9 @@ final class ArchiveBrowserModel: ObservableObject {
         previewTask = FileToolTasks.shared.start { [weak self] in
             guard let self, !Task.isCancelled else { return }
             do {
-                let prepared = try await ArchivePreparedPreview.prepare(url, entry: entry, password: password, encoding: encoding)
+                // Starting the helper costs more than a short sequential scan.
+                let prepared = try await ArchivePreparedPreview.prepare(url, entry: entry, password: password,
+                    encoding: encoding, verifiedZIP: fileCount >= 8_192 ? editor : nil)
                 guard !Task.isCancelled else {
                     await ArchivePreparedPreview.removeDirectory(prepared.directory)
                     return
@@ -339,8 +387,7 @@ final class ArchiveBrowserModel: ObservableObject {
         guard !closed, !busy else { return }
         extracting = true
         actionNotice = nil
-        extractionError = nil
-        clearVerificationResult()
+        clearActionResult()
         extractionTask = FileToolTasks.shared.start { [self] in
             defer { extracting = false }
             do {
@@ -370,6 +417,8 @@ final class ArchiveBrowserModel: ObservableObject {
                 if let archiveError = error as? ArchiveError,
                    [.passwordRequired, .incorrectPassword, .invalidPassword].contains(archiveError) {
                     archiveNeedsPassword = true
+                    passwordRetry = .extract(selection: selection, destination: destination,
+                                             reveal: reveal, closeWindow: closeWindow)
                 }
             }
         }
@@ -379,9 +428,7 @@ final class ArchiveBrowserModel: ObservableObject {
         guard !closed, !busy else { return }
         verifying = true
         actionNotice = nil
-        clearVerificationResult()
-        clearExtractionError()
-        verificationNeedsPassword = false
+        clearActionResult()
         let password = self.password
         verificationTask = FileToolTasks.shared.start { [weak self] in
             guard let self else { return }
@@ -399,18 +446,19 @@ final class ArchiveBrowserModel: ObservableObject {
                 if let archiveError = error as? ArchiveError,
                    [.passwordRequired, .incorrectPassword, .invalidPassword].contains(archiveError) {
                     archiveNeedsPassword = true
-                    verificationNeedsPassword = true
+                    passwordRetry = .verify
                 }
             }
         }
     }
 
-    func clearVerificationResult() {
+    func clearActionResult() {
+        passwordRetry = nil
+        if error == nil { archiveNeedsPassword = false }
+        extractionError = nil
         verificationPassed = false
         verificationError = nil
     }
-
-    func clearExtractionError() { extractionError = nil }
 
     func canDrag(_ entry: ArchiveEntry) -> Bool {
         !closed && !busy && entry.canExtract
@@ -423,9 +471,8 @@ final class ArchiveBrowserModel: ObservableObject {
         // Finder asks for multiple promised files concurrently. Run them in order
         // to bound memory and the number of simultaneous archive readers.
         let previous = dragExtractionTask
-        if dragTasks.isEmpty { extractionError = nil }
+        if dragTasks.isEmpty { clearActionResult() }
         dragExtracting = true
-        clearVerificationResult()
         let archive = url
         let password = self.password
         let encoding = self.encoding
@@ -465,9 +512,12 @@ final class ArchiveBrowserModel: ObservableObject {
         guard !closed else { return }
         closed = true
         editTask?.cancel()
+        inspectionTask?.cancel()
+        checkingEditability = false
         task?.cancel(); searchTask?.cancel(); extractionTask?.cancel(); verificationTask?.cancel()
         for drag in dragTasks.values { drag.cancel() }
         password = nil
+        passwordRetry = nil
         resetPreview()
     }
 }
@@ -476,8 +526,7 @@ extension ArchiveBrowserModel {
     func edit(_ change: ArchiveEditor.Change, backup: Bool = false) {
         guard canEdit, let editor else { return }
         editing = true
-        clearExtractionError()
-        clearVerificationResult()
+        clearActionResult()
         actionNotice = nil
         editTask = FileToolTasks.shared.start { [self] in
             do {
@@ -525,8 +574,7 @@ extension ArchiveBrowserModel {
     private func exportSelection(_ finish: @escaping ([URL], URL) throws -> Void) {
         let selection = selectedEntries
         guard !closed, !busy, !selection.isEmpty, selection.allSatisfy(\.canExtract) else { return }
-        clearVerificationResult()
-        clearExtractionError()
+        clearActionResult()
         actionNotice = nil
         extracting = true
         extractionTask = FileToolTasks.shared.start { [self] in

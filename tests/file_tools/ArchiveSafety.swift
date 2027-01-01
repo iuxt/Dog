@@ -7,6 +7,8 @@ func archiveSafetyTests(_ root: URL) async throws {
     let data = Data(repeating: 42, count: 4096)
     let source = directory.appendingPathComponent("文档.txt")
     try data.write(to: source)
+    try await checkArchiveExclusions(in: directory, data: data)
+    try await checkExtractedLinks(in: directory, target: source, data: data)
     precondition(!ArchiveFormState().deletesSourcesAfterSuccess && ArchiveFormState().zipUsesAES256)
     precondition(ArchiveFormState.volumeSizePresets.allSatisfy { ArchiveFormState.parseVolumeSize($0) != nil })
     for aes in [true, false] {
@@ -122,6 +124,73 @@ func archiveSafetyTests(_ root: URL) async throws {
     try await checkArchiveBatch(selected)
     let files = try fm.contentsOfDirectory(atPath: directory.path)
     precondition(!files.contains { $0.hasPrefix(".dog-archive-") })
+}
+
+private func checkArchiveExclusions(in directory: URL, data: Data) async throws {
+    let fm = FileManager.default
+    try fm.createDirectory(at: directory.appendingPathComponent("draft/one/two"), withIntermediateDirectories: true)
+    let retained = ["draft/final.txt", "draft/notes.log", "draft/one/two/keep.tmp"]
+    let top = ["draft-old.txt", " leading", "\"quoted\"", "trailing "]
+    let skipped = top + ["draft/private.txt ", "draft/文档.log", "draft/临时.txt", "draft/one/skip.tmp", "draft/e\u{301}.bak"]
+    let settings = ArchiveCompressionSettings(excludeFiles: true, exclusionList:
+        "draft*.txt\n*leading\n\"quoted\"\ntrailing*\nprivate*\n??.log\n[临]时.txt\ndraft/*/*.tmp\né.bak")
+    let inputs = (["draft"] + top).map { directory.appendingPathComponent($0) }
+    for path in retained + skipped { try data.write(to: directory.appendingPathComponent(path)) }
+    for operation in [ArchiveOperation.zip, .sevenZip, .tarGzip] {
+        let request = ArchiveRequest(operation: operation, urls: inputs, deletesSourcesAfterSuccess: true)
+        do {
+            _ = try await ArchiveService.perform(request, settings: settings)
+            fatalError("deleted excluded sources")
+        } catch ArchiveError.sourceDeletionFailed(let output, _) {
+            let result = try await ArchiveService.perform(.init(operation: .extract, urls: [output]))
+            for path in retained { try checkData(result.appendingPathComponent(path), data) }
+            for path in skipped {
+                precondition(!fm.fileExists(atPath: result.appendingPathComponent(path).path), "\(operation) included \(path)")
+            }
+        }
+        for path in retained + skipped { try checkData(directory.appendingPathComponent(path), data) }
+    }
+
+    // Even a helper that accidentally included a filtered file must not cause deletion.
+    let file = directory.appendingPathComponent("trailing ")
+    let snapshot = try ArchiveSourceSnapshot([file])
+    let entry = ArchiveEntry(path: file.lastPathComponent, size: Int64(data.count), isDirectory: false)
+    do {
+        try snapshot.requireCoverage(in: [entry], relativeTo: directory, excluding: settings.exclusionPatterns)
+        fatalError("accepted an excluded file for deletion")
+    } catch ArchiveSourceSnapshot.Failure.notArchived {}
+
+    let multiline = directory.appendingPathComponent("draft/private\r\nrecord")
+    try data.write(to: multiline)
+    do {
+        _ = try await ArchiveService.perform(.init(operation: .zip, urls: inputs, deletesSourcesAfterSuccess: true),
+                                             settings: settings)
+        fatalError("accepted an unrepresentable exclusion")
+    } catch ArchiveError.failed(let message) {
+        precondition(message.contains("换行符"))
+    }
+    try checkData(multiline, data)
+}
+
+private func checkExtractedLinks(in directory: URL, target: URL, data: Data) async throws {
+    let fm = FileManager.default
+    let folder = directory.appendingPathComponent("links", isDirectory: true)
+    try fm.createDirectory(at: folder, withIntermediateDirectories: false)
+    try data.write(to: folder.appendingPathComponent("main"))
+    try fm.createSymbolicLink(at: folder.appendingPathComponent("link"), withDestinationURL: target)
+    for operation in [ArchiveOperation.zip, .sevenZip] {
+        let archive = try await ArchiveService.perform(.init(operation: operation, urls: [folder]))
+        let original = try Data(contentsOf: archive)
+        do {
+            _ = try await ArchiveService.perform(.init(operation: .extractAndDelete, urls: [archive]))
+            fatalError("deleted archive after extracting an unverified link")
+        } catch ArchiveError.sourceDeletionFailed(let output, let detail) {
+            precondition(detail == ArchiveSourceSnapshot.Failure.unverifiedLink.localizedDescription)
+            try checkData(output.appendingPathComponent("links/main"), data)
+            try checkData(archive, original)
+            try checkData(target, data)
+        }
+    }
 }
 
 @MainActor

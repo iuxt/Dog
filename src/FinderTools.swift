@@ -12,15 +12,26 @@ enum FileTools {
         // Matching the complete name also distinguishes .7z.001 and .zip.001 from unrelated parts.
         let filter = FileSelectionFilter(accepting)
         panel.delegate = filter
+        withExtendedLifetime(filter) { present(panel, perform: perform) }
+    }
+
+    private static func present(_ panel: NSOpenPanel, perform: ([URL]) -> Void) {
         NSApp.activate(ignoringOtherApps: true)
-        guard withExtendedLifetime(filter, { panel.runModal() }) == .OK, !panel.urls.isEmpty else { return }
+        guard panel.runModal() == .OK, !panel.urls.isEmpty else { return }
         perform(panel.urls)
     }
 
+    static func pgpPanel(for action: PGPAction) -> NSOpenPanel {
+        // A custom output name need not use a PGP suffix. Keep the suffix
+        // check in Finder's contextual menu and let the engine inspect explicit selections.
+        let panel = NSOpenPanel()
+        panel.title = action.title
+        panel.allowsMultipleSelection = action != .verify
+        return panel
+    }
+
     static func choosePGP(_ action: PGPAction) {
-        choose(action.title, multiple: action != .verify, accepting: { action.supports([$0]) }) {
-            pgp(action, urls: $0)
-        }
+        present(pgpPanel(for: action)) { pgp(action, urls: $0) }
     }
 
     static func chooseArchive(_ shortcut: ArchiveShortcut) {

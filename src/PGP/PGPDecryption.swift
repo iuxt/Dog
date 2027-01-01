@@ -79,14 +79,14 @@ extension PGPService {
         let scoped = source.startAccessingSecurityScopedResource()
         defer { if scoped { source.stopAccessingSecurityScopedResource() } }
         try validateEncryptedFile(source)
-        if source.pathExtension.lowercased() == "asc", !PGPEncryptedFile.matches(source) {
-            throw PGPError.failed("请选择加密消息，公钥和分离签名也可能使用 .asc 扩展名。")
-        }
-
         var request = PGPEngine.Request(operation: "inspect", home: home.path)
         request.input = source.path
         let response = try await PGPEngine.run(request)
         guard let report = response.report else { throw PGPError.failed("") }
+        // The save panel permits a custom extension, including .asc for binary data.
+        if !report.hasEncryptedData, source.pathExtension.lowercased() == "asc" {
+            throw PGPError.failed("请选择加密消息，公钥和分离签名也可能使用 .asc 扩展名。")
+        }
         return try await decryptionResult(report: report, output: nil, home: home)
     }
 

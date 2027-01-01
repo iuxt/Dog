@@ -9,8 +9,9 @@ struct ArchivePreparedPreview: Sendable {
     let image: CGImage?
 
     static func prepare(_ url: URL, entry: ArchiveEntry, password: String?,
-                        encoding: ArchiveNameEncoding = .automatic) async throws -> Self {
-        let data = try await ArchiveBrowserService.preview(url, entry: entry, password: password, encoding: encoding)
+                        encoding: ArchiveNameEncoding = .automatic, verifiedZIP: ArchiveEditor? = nil) async throws -> Self {
+        let data = try await ArchiveBrowserService.preview(url, entry: entry, password: password,
+                                                           encoding: encoding, verifiedZIP: verifiedZIP)
         try Task.checkCancellation()
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("dog-preview-\(UUID())", isDirectory: true)

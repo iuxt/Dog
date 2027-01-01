@@ -89,6 +89,9 @@ final class CommandSocket {
         do {
             _ = fcntl(fd, F_SETFD, FD_CLOEXEC)
             if server {
+                // Absorb short scheduling stalls without changing the per-wakeup work limit.
+                var capacity: Int32 = 64 * 1024
+                _ = setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &capacity, socklen_t(MemoryLayout<Int32>.size))
                 lock = open(path + ".lock", O_CREAT | O_RDWR | O_NOFOLLOW | O_CLOEXEC, 0o600)
                 guard lock >= 0, flock(lock, LOCK_EX | LOCK_NB) == 0 else {
                     throw ServiceError("无法取得服务锁，可能已有实例在运行")
@@ -120,8 +123,11 @@ final class CommandSocket {
 
     func listen(queue: DispatchQueue, handle: @escaping (Shortcut) -> String?) -> DispatchSourceRead {
         let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
+        // Karabiner repeats the same few payloads. Cache only validated, byte-identical
+        // requests on this source's serial handler, never their effects or replies.
+        var decoded: [Data: Shortcut] = [:]
+        var buffer = [UInt8](repeating: 0, count: 1025)
         source.setEventHandler { [self] in
-            var buffer = [UInt8](repeating: 0, count: 1025)
             // Bound work per wakeup. One malformed datagram must not block later commands.
             for _ in 0..<64 {
                 var sender = sockaddr_un()
@@ -132,8 +138,17 @@ final class CommandSocket {
                     }
                 }
                 if n < 0 { break }
-                guard n > 0, n < buffer.count, let request = Shortcut(Data(buffer.prefix(n))),
-                      let reply = handle(request), length > 2, length <= MemoryLayout<sockaddr_un>.size else { continue }
+                guard n > 0, n < buffer.count else { continue }
+                let data = Data(buffer.prefix(n))
+                let request: Shortcut
+                if let cached = decoded[data] {
+                    request = cached
+                } else {
+                    guard let parsed = Shortcut(data) else { continue }
+                    if decoded.count < 16 { decoded[data] = parsed }
+                    request = parsed
+                }
+                guard let reply = handle(request), length > 2, length <= MemoryLayout<sockaddr_un>.size else { continue }
                 // Only the local status client binds a return address. Karabiner does not.
                 let peer = withUnsafeBytes(of: sender.sun_path) {
                     String(decoding: $0.prefix(Int(length) - 2).prefix { $0 != 0 }, as: UTF8.self)

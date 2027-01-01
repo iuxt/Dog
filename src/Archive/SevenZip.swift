@@ -13,18 +13,26 @@ enum SevenZip {
         ["zip", "zip.001", "zipx", "7z", "7z.001", "rar", "jar", "war", "apk", "ipa", "xpi"].contains(ArchiveFormat.suffix(for: url) ?? "")
     }
 
+    // 7-Zip trims each line and then removes exactly one enclosing quote pair.
+    // Always supply that pair, even when the name itself contains quotes.
+    static func listRecord(_ path: String) throws -> Data {
+        guard !path.isEmpty, !path.utf8.contains(where: { $0 == 0 || $0 == 10 || $0 == 13 }) else {
+            throw ArchiveReadError.unrepresentableName
+        }
+        return Data("\"\(path)\"\n".utf8)
+    }
+
     /// Process converts arguments to the filesystem's decomposed spelling.
     /// Send names that would change through a private, literal UTF-8 list.
-    static func withSelection<T>(_ paths: [String],
+    static func withSelection<T>(_ paths: [String], useList: Bool = false,
                                  run: ([String], [String]) throws -> T) throws -> T {
         var literal: [String] = []
-        var listed: [String] = []
+        var listed = Data()
         for path in paths {
-            if path.utf8.elementsEqual(path.decomposedStringWithCanonicalMapping.utf8) {
+            if !useList && path.utf8.elementsEqual(path.decomposedStringWithCanonicalMapping.utf8) {
                 literal.append(path)
             } else {
-                guard !path.utf8.contains(10), !path.utf8.contains(13) else { throw ArchiveReadError.entryUnavailable }
-                listed.append(path)
+                listed.append(try listRecord(path))
             }
         }
         guard !listed.isEmpty else { return try run([], literal) }
@@ -33,7 +41,7 @@ enum SevenZip {
         try fm.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         defer { try? fm.removeItem(at: directory) }
         let file = directory.appendingPathComponent("names")
-        try Data(listed.joined(separator: "\n").utf8).write(to: file, options: .withoutOverwriting)
+        try listed.write(to: file, options: .withoutOverwriting)
         return try run(["-scsUTF-8", "-i@" + file.path], literal)
     }
 

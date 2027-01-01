@@ -14,7 +14,7 @@ struct ArchiveEditor: Sendable {
     }
 
     enum Failure: LocalizedError {
-        case readOnly, changed, invalidName, conflict, verification, invalidSource
+        case readOnly, changed, invalidName, conflict, verification, invalidSource, unsupportedResourceFork
 
         var errorDescription: String? {
             switch self {
@@ -24,6 +24,7 @@ struct ArchiveEditor: Sendable {
             case .conflict: "压缩包中已有同名项目。"
             case .verification: "未能校验修改后的压缩包，已保留原文件。"
             case .invalidSource: "请选择普通文件或文件夹，不能包含链接或当前压缩包。"
+            case .unsupportedResourceFork: "编辑 ZIP 或 7Z 时无法保留所选文件的 Mac 资源分支，已停止操作，原压缩包未改变。"
             }
         }
     }
@@ -59,6 +60,9 @@ struct ArchiveEditor: Sendable {
         }
         let data = try SevenZip.capture(url: url, arguments: ["l", "-t" + format, "-slt", "-ba", "-sccUTF-8", "-bd", "--", url.path],
                                         password: nil, progress: progress)
+        if format == "7z" {
+            return try ArchiveReader.sevenZipEntries(data, at: url, password: nil, progress: progress)
+        }
         guard let listing = String(data: data, encoding: .utf8) else { throw ArchiveReadError.invalidListing }
         return try ArchiveReader.parseSevenZipListing(listing)
     }
@@ -75,17 +79,23 @@ struct ArchiveEditor: Sendable {
             do {
                 let raw = url.pathExtension.lowercased() == "zip"
                     ? try Self.editListing(url, progress: progress) : listed
-                var details = [String: ArchiveEntry]()
-                for entry in raw {
-                    guard details.updateValue(entry, forKey: entry.normalizedPath) == nil else { throw Failure.readOnly }
+                var details = Dictionary<String, Int>(minimumCapacity: raw.count)
+                for i in raw.indices {
+                    try Task.checkCancellation()
+                    guard details.updateValue(i, forKey: raw[i].normalizedPath) == nil else { throw Failure.readOnly }
                 }
                 for i in entries.indices {
-                    guard let info = details.removeValue(forKey: entries[i].normalizedPath),
-                          info.size == entries[i].size, info.isDirectory == entries[i].isDirectory else { throw Failure.readOnly }
+                    try Task.checkCancellation()
+                    guard let j = details.removeValue(forKey: entries[i].normalizedPath) else { throw Failure.readOnly }
+                    let info = raw[j]
+                    guard info.size == entries[i].size, info.isDirectory == entries[i].isDirectory else { throw Failure.readOnly }
+                    // A ZIP preview may use the helper only for the exact spelling
+                    // it listed. Canonically equivalent names can differ in bytes.
+                    if entries[i].path.utf8.elementsEqual(info.path.utf8) { entries[i].crc = info.crc }
                     entries[i].packedSize = info.packedSize
                     entries[i].encrypted = entries[i].encrypted || info.encrypted
                 }
-                try checkMetadata(details, visible: entries)
+                try checkMetadata(details.mapValues { raw[$0] }, visible: entries)
                 guard stamp.isRegularFile, stamp.links == 1, stamp.mode & 0o222 != 0,
                       FileManager.default.isWritableFile(atPath: url.path),
                       FileManager.default.isWritableFile(atPath: url.deletingLastPathComponent().path),
@@ -104,15 +114,15 @@ struct ArchiveEditor: Sendable {
         for entry in entries {
             try Task.checkCancellation()
             guard entry.canExtract, !entry.encrypted, entry.path == entry.normalizedPath,
-                  !entry.path.contains(where: \.isNewline),
                   paths.insert(entry.path.lowercased()).inserted else { throw Failure.readOnly }
         }
         _ = try ArchiveEntry.selection(nil, in: entries)
     }
 
-    static func validName(_ name: String) -> Bool {
+    static func validName(_ name: String, allowLineBreaks: Bool = false) -> Bool {
         !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && name != "." && name != ".."
-            && !name.contains("/") && !name.contains("\\") && !name.contains("\0") && !name.contains(where: \.isNewline)
+            && !name.contains("/") && !name.contains("\\") && !name.contains("\0")
+            && (allowLineBreaks || !name.contains(where: \.isNewline))
     }
 
     func apply(_ change: Change, backup: Bool, progress: ArchiveProgress = ArchiveProgress()) async throws {
@@ -143,15 +153,24 @@ struct ArchiveEditor: Sendable {
             }
             func run(_ command: String, _ paths: [String]) throws {
                 try Task.checkCancellation()
-                // Pass literal UTF-8 names in a private list to avoid argument limits,
-                // wildcard expansion and macOS argv Unicode normalization.
-                let list = work.appendingPathComponent("names")
-                guard !paths.isEmpty, paths.allSatisfy({ !$0.isEmpty && !$0.contains(where: \.isNewline) }) else {
-                    throw Failure.invalidName
+                guard !paths.isEmpty else { throw Failure.invalidName }
+                var args = [command, "-t" + url.pathExtension.lowercased(), "-y", "-spd", "-ssc", "-scsUTF-8",
+                            "-bd", "-bb0", staged.path]
+                if paths.contains(where: { $0.utf8.contains(10) || $0.utf8.contains(13) }) {
+                    // Newlines require argv. Never let Process change the spelling
+                    // of an existing name or reorder source/target rename pairs.
+                    guard paths.allSatisfy({ $0.utf8.elementsEqual($0.decomposedStringWithCanonicalMapping.utf8) }),
+                          paths.reduce(0, { $0 + $1.utf8.count + 16 }) <= 64 * 1024 else {
+                        throw ArchiveReadError.unrepresentableName
+                    }
+                    args += ["--"] + paths
+                } else {
+                    let list = work.appendingPathComponent("names")
+                    var records = Data()
+                    for path in paths { records.append(try SevenZip.listRecord(path)) }
+                    try records.write(to: list)
+                    args.append("@" + list.path)
                 }
-                try Data(paths.joined(separator: "\n").utf8).write(to: list)
-                let args = [command, "-t" + url.pathExtension.lowercased(), "-y", "-spd", "-ssc", "-scsUTF-8",
-                            "-bd", "-bb0", staged.path, "@" + list.path]
                 try ArchiveService.run(executable: SevenZip.executableURL(), arguments: args,
                                        directory: inputs, password: nil, progress: progress)
             }
@@ -194,7 +213,7 @@ struct ArchiveEditor: Sendable {
                 var paths = [String]()
                 for source in urls {
                     let name = source.lastPathComponent
-                    guard Self.validName(name) else { throw Failure.invalidName }
+                    guard Self.validName(name, allowLineBreaks: true) else { throw Failure.invalidName }
                     let path = (folder.isEmpty ? name : folder + "/" + name).decomposedStringWithCanonicalMapping
                     guard names.insert(path.lowercased()).inserted else { throw Failure.conflict }
                     try stage(source, as: path, in: inputs, expected: &expected)
@@ -233,13 +252,17 @@ struct ArchiveEditor: Sendable {
         guard snapshot.nodes.values.allSatisfy({ ($0.isRegularFile || $0.isDirectory) && $0.id != stamp.id }) else {
             throw Failure.invalidSource
         }
+        guard try snapshot.hasNoResourceForks() else { throw Failure.unsupportedResourceFork }
         let target = directory.appendingPathComponent(path)
         try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
         try fm.copyItem(at: source, to: target)
         for (url, info) in snapshot.nodes {
             try Task.checkCancellation()
             let name = path + url.path.dropFirst(source.path.count)
-            guard try Stamp(url) == info, !name.contains(where: \.isNewline), !name.contains("\\") else { throw Failure.invalidSource }
+            guard try Stamp(url) == info, !name.contains("\\") else { throw Failure.invalidSource }
+            if self.url.pathExtension.lowercased() != "7z" && name.contains(where: \.isNewline) {
+                throw ArchiveReadError.unrepresentableName
+            }
             let file = directory.appendingPathComponent(name)
             let crc = info.isDirectory ? nil : try Self.checksum(file)
             expected[name] = ArchiveEntry(path: name, size: info.isDirectory ? 0 : info.size, isDirectory: info.isDirectory, crc: crc)

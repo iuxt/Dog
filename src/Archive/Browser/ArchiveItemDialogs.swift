@@ -109,12 +109,12 @@ struct ArchiveItemSheet: View {
         .frame(width: 430)
         .onChange(of: model.outline.id) { _ in dismiss() }
         .onChange(of: model.selectedIDs) { _ in dismiss() }
-        .task {
+        .task(id: model.checkingEditability) {
             // A folder can cover the whole archive. Keep cancellation and the
             // pending summary tied to this particular sheet and selection.
             switch dialog {
-            case .delete(let items), .info(let items):
-                let result = await ArchiveItemSummary.calculate(items, in: model.entries)
+            case .delete, .info:
+                let result = await ArchiveItemSummary.calculate(model.selectedEntries, in: model.entries)
                 if !Task.isCancelled { summary = result }
             default: break
             }
@@ -133,9 +133,9 @@ struct ArchiveItemSheet: View {
                     if let date = entry.createdDate { row("创建时间", date.formatted()) }
                 }
                 row("大小", size(summary.size))
-                row("压缩后大小", size(summary.packed))
-                row("压缩率", summary.ratio)
-                row("已加密", summary.encrypted ? "是" : "否")
+                row("压缩后大小", model.checkingEditability ? "…" : size(summary.packed))
+                row("压缩率", model.checkingEditability ? "…" : summary.ratio)
+                row("已加密", model.checkingEditability ? "…" : (summary.encrypted ? "是" : "否"))
             }
             .textSelection(.enabled)
         } else {

@@ -5,7 +5,7 @@ import Foundation
 /// omitted by exclusion rules. Never recursively remove a live source directory.
 struct ArchiveSourceSnapshot: Sendable {
     enum Failure: LocalizedError {
-        case changed, notArchived, incompleteExtraction, ambiguousVolumes
+        case changed, notArchived, incompleteExtraction, unverifiedLink, ambiguousVolumes
 
         var errorDescription: String? {
             switch self {
@@ -13,6 +13,7 @@ struct ArchiveSourceSnapshot: Sendable {
             case .ambiguousVolumes: "无法确认分卷范围，已保留全部原始分卷。"
             case .notArchived: "有源文件被排除，或无法确认压缩包包含全部内容，已保留源文件。"
             case .incompleteExtraction: "无法确认所有项目都已解压，已保留原压缩包。"
+            case .unverifiedLink: "解压后链接目标可能已改变，已保留原压缩包。"
             }
         }
     }
@@ -47,7 +48,7 @@ struct ArchiveSourceSnapshot: Sendable {
         guard snapshot.sources == verified else { throw Failure.ambiguousVolumes }
     }
 
-    func requireCoverage(in entries: [ArchiveEntry], relativeTo parent: URL) throws {
+    func requireCoverage(in entries: [ArchiveEntry], relativeTo parent: URL, excluding patterns: [String]) throws {
         var archived: [String: ArchiveEntry] = [:]
         for entry in entries {
             guard archived.updateValue(entry, forKey: entry.normalizedPath) == nil else { throw Failure.notArchived }
@@ -55,8 +56,12 @@ struct ArchiveSourceSnapshot: Sendable {
         let prefix = parent.path == "/" ? "/" : parent.path + "/"
         for (url, info) in snapshot.nodes {
             try Task.checkCancellation()
-            guard url.path.hasPrefix(prefix),
-                  let entry = archived[String(url.path.dropFirst(prefix.count))],
+            guard url.path.hasPrefix(prefix) else { throw Failure.notArchived }
+            // An exclusion must protect the selection even if a helper included
+            // the entry despite its filters.
+            let path = String(url.path.dropFirst(prefix.count))
+            guard !ArchiveService.excluded(patterns, path: path, name: url.lastPathComponent),
+                  let entry = archived[path],
                   info.isDirectory == entry.isDirectory, info.isLink == entry.isLink,
                   info.isDirectory || info.isLink || info.size == entry.size else { throw Failure.notArchived }
         }
@@ -67,12 +72,16 @@ struct ArchiveSourceSnapshot: Sendable {
         let prefix = directory.path + "/"
         var extracted: [String: FileDeletionSnapshot.Fingerprint] = [:]
         for (url, info) in output.snapshot.nodes where url != directory {
+            guard !info.isLink else { throw Failure.unverifiedLink }
             guard url.path.hasPrefix(prefix) else { throw Failure.incompleteExtraction }
             extracted[String(url.path.dropFirst(prefix.count))] = info
         }
         var seen: Set<String> = []
         for entry in entries {
             try Task.checkCancellation()
+            // Extraction can rewrite a link target. The listing does not
+            // establish that the resulting link still points to the same item.
+            guard !entry.isLink else { throw Failure.unverifiedLink }
             guard !entry.hasResourceFork else { throw Failure.incompleteExtraction }
             let path = entry.normalizedPath
             let parts = path.split(separator: "/", omittingEmptySubsequences: false)
@@ -81,11 +90,7 @@ struct ArchiveSourceSnapshot: Sendable {
             let relativePath = parts.filter { $0 != "." }.joined(separator: "/")
             guard seen.insert(relativePath).inserted, let actual = extracted[relativePath],
                   actual.isDirectory == entry.isDirectory else { throw Failure.incompleteExtraction }
-            if entry.isLink {
-                // Listings can mark a hard link as a link even though lstat
-                // reports the extracted directory entry as a regular file.
-                guard actual.isLink || actual.isRegularFile else { throw Failure.incompleteExtraction }
-            } else if !entry.isDirectory {
+            if !entry.isDirectory {
                 guard actual.isRegularFile, actual.size == entry.size else { throw Failure.incompleteExtraction }
             }
         }
@@ -96,13 +101,7 @@ struct ArchiveSourceSnapshot: Sendable {
         guard let source = snapshot.sources.first,
               let device = try? FileDeletionSnapshot.Fingerprint(source.deletingLastPathComponent()).id.device,
               snapshot.nodes.values.allSatisfy({ $0.id.device == device }) else { throw Failure.notArchived }
-        // st_size covers only the data fork. Do not unlink any member of the
-        // selection if a resource fork could be lost or cannot be inspected.
-        for (url, info) in snapshot.nodes where info.isRegularFile {
-            try Task.checkCancellation()
-            let length = getxattr(url.path, "com.apple.ResourceFork", nil, 0, 0, XATTR_NOFOLLOW)
-            guard length == 0 || (length == -1 && errno == ENOATTR) else { throw Failure.notArchived }
-        }
+        guard try snapshot.hasNoResourceForks() else { throw Failure.notArchived }
         do {
             try snapshot.removeUnchanged(protectedPaths: protectedPaths)
         } catch FileDeletionSnapshot.Failure.changed {

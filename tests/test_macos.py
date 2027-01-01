@@ -143,12 +143,13 @@ class MacOSTests(unittest.TestCase):
                                         b'{"command":"window","action":"resize"}' + b' ' * 1600,
                                         b'{"command":"shell","action":"next"}'):
                                 client.sendto(bad, path)
-                            for payload in payloads:
+                            # Repeated payloads must still dispatch on every cache hit.
+                            for payload in payloads * 2:
                                 client.sendto(json.dumps(payload).encode(), path)
                         result = self.run_command([self.program, 'status'], env=env)
                         self.assertEqual(result.returncode, 0, result.stderr)
                         self.assertEqual(json.loads(result.stdout),
-                                         [p['command'] + '/' + p['action'] for p in payloads])
+                                         [p['command'] + '/' + p['action'] for p in payloads * 2])
                     finally:
                         worker.kill()
                         worker.wait(timeout=3)

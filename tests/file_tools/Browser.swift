@@ -1,4 +1,5 @@
 import Foundation
+import Combine
 
 func testArchiveBrowser(in root: URL) async throws {
     let fm = FileManager.default
@@ -35,6 +36,12 @@ func testArchiveBrowser(in root: URL) async throws {
         let inspection = await ArchiveEditor.inspect(url, listed: listed, stamp: try ArchiveEditor.Stamp(url), encoding: .automatic)
         if operation == .zip || operation == .sevenZip {
             guard let editor = inspection.editor else { fatalError("missing editor for \(operation)") }
+            if operation == .zip {
+                let item = inspection.entries.first { $0.id == entry.id }!
+                precondition(item.crc != nil)
+                let direct = try await ArchiveBrowserService.preview(url, entry: item, verifiedZIP: editor)
+                precondition(direct == text)
+            }
             try await editor.apply(.delete([entry]), backup: true)
             let backup = work.appendingPathComponent(url.deletingPathExtension().lastPathComponent + " (备份)." + url.pathExtension)
             try checkData(backup, original)
@@ -43,6 +50,7 @@ func testArchiveBrowser(in root: URL) async throws {
                 fatalError("stale edit overwrote an archive")
             } catch ArchiveEditor.Failure.changed {}
             try await testArchiveEdit(url, source: file)
+            if operation == .zip { try await testFilteredRename(url) }
         } else {
             precondition(inspection.editor == nil)
         }
@@ -51,6 +59,7 @@ func testArchiveBrowser(in root: URL) async throws {
                 try await ArchiveBrowserService.verify(url, password: "wrong")
                 fatalError("verified with the wrong password")
             } catch ArchiveError.incorrectPassword {}
+            if operation == .encryptedZip { try await testBrowserUnlock(url, entry: entry, text: text) }
         }
     }
     let entries = [ArchiveEntry(path: "dup", size: 1, isDirectory: false),
@@ -63,10 +72,116 @@ func testArchiveBrowser(in root: URL) async throws {
             fatalError("accepted unsafe selection")
         } catch ArchiveReadError.extractionUnavailable {}
     }
+    try await testBrowserIndex()
     try await testLegacyZIP(in: work)
     let leftovers = try fm.contentsOfDirectory(atPath: work.path)
     precondition(!leftovers.contains { $0.hasPrefix(".dog-") })
     try checkData(file, text)
+}
+
+@MainActor
+private func waitForBrowser(_ ready: () -> Bool) async throws {
+    let deadline = ContinuousClock.now + .seconds(10)
+    while !ready() {
+        precondition(ContinuousClock.now < deadline, "archive browser timed out")
+        try await Task.sleep(for: .milliseconds(10))
+    }
+}
+
+@MainActor
+private func testFilteredRename(_ url: URL) async throws {
+    let model = ArchiveBrowserModel(url: url)
+    defer { model.close() }
+    model.search = "notes 1"
+    // Observe publication synchronously, even if the tiny ZIP is checked
+    // before the next polling tick.
+    var visibleOutline: UUID?
+    let observer = model.$loading.dropFirst().sink { loading in
+        if !loading && model.checkingEditability {
+            precondition(!model.canEdit)
+            visibleOutline = model.outline.id
+        }
+    }
+    defer { observer.cancel() }
+    model.load()
+    try await waitForBrowser { !model.busy && !model.checkingEditability }
+    precondition(model.canEdit && model.outline.roots.count == 1 && visibleOutline == model.outline.id)
+    let original = model.outline.roots[0]
+    model.selection = original.id
+    precondition(model.selectedEntry?.packedSize != nil)
+    model.edit(.rename(original, "notes 10.txt"))
+    try await waitForBrowser { !model.busy && !model.checkingEditability && !model.previewing }
+    precondition(model.selectedEntry?.name == "notes 10.txt" && model.hasCurrentPreview)
+    model.edit(.rename(model.selectedEntry!, "other.txt"))
+    try await waitForBrowser { !model.busy && !model.checkingEditability && !model.previewing }
+    precondition(model.extractionError == nil && model.entries.contains { $0.name == "other.txt" })
+    precondition(model.outline.roots.isEmpty && model.selectedIDs.isEmpty && model.previewURL == nil)
+    model.resetFilters()
+    precondition(model.selectedEntries.isEmpty)
+}
+
+@MainActor
+private func testBrowserUnlock(_ url: URL, entry: ArchiveEntry, text: Data) async throws {
+    let model = ArchiveBrowserModel(url: url)
+    defer { model.close() }
+    model.showsPreview = false
+    model.load()
+    try await waitForBrowser { !model.busy }
+    try await waitForBrowser { !model.checkingEditability }
+    precondition(model.error == nil && !model.needsPassword && !model.canEdit)
+    let destination = url.deletingLastPathComponent().appendingPathComponent("chosen", isDirectory: true)
+    try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: false)
+    var revealed: [URL] = []
+    var closes = 0
+    func extractSelection() {
+        model.extract(selection: model.selectedEntries, destination: destination,
+                      reveal: { revealed += $0 }, closeWindow: { closes += 1 })
+    }
+    model.selection = entry.id
+    extractSelection()
+    try await waitForBrowser { !model.busy }
+    precondition(model.needsPassword && model.extractionError != nil)
+    model.selection = nil
+    precondition(!model.needsPassword && model.extractionError == nil)
+    model.selection = entry.id
+    extractSelection()
+    try await waitForBrowser { !model.busy }
+    model.load(password: "wrong")
+    try await waitForBrowser { !model.busy }
+    precondition(model.needsPassword && model.extractionError != nil && revealed.isEmpty)
+    model.load(password: "temporary")
+    try await waitForBrowser { !model.busy }
+    precondition(!model.needsPassword && model.extractionError == nil && closes == 0)
+    precondition(revealed == [destination.appendingPathComponent(entry.name)])
+    try checkData(revealed[0], text)
+
+    model.load()
+    try await waitForBrowser { !model.busy }
+    model.extract(reveal: { revealed += $0 }, closeWindow: { closes += 1 })
+    try await waitForBrowser { !model.busy }
+    precondition(model.needsPassword)
+    model.clearActionResult()
+    model.load(password: "temporary")
+    try await waitForBrowser { !model.busy }
+    precondition(revealed.count == 1 && closes == 0)
+
+    model.load()
+    try await waitForBrowser { !model.busy }
+    model.verify()
+    try await waitForBrowser { !model.busy }
+    precondition(model.needsPassword)
+    model.load(password: "temporary")
+    try await waitForBrowser { !model.busy }
+    precondition(model.verificationPassed && !model.needsPassword)
+    model.load()
+    try await waitForBrowser { !model.busy }
+    model.extract(reveal: { revealed += $0 }, closeWindow: { closes += 1 })
+    try await waitForBrowser { !model.busy }
+    precondition(model.needsPassword)
+    model.load(password: "temporary")
+    try await waitForBrowser { !model.busy }
+    precondition(revealed.count == 2 && closes == 1 && !model.needsPassword)
+    try checkData(revealed[1].appendingPathComponent(entry.normalizedPath), text)
 }
 
 private func testLegacyZIP(in work: URL) async throws {
@@ -108,4 +223,40 @@ private func testArchiveEdit(_ url: URL, source: URL) async throws {
         try await final.apply(.add([source], to: "新目录"), backup: false)
         fatalError("overwrote an existing entry")
     } catch ArchiveEditor.Failure.conflict {}
+}
+
+private func testBrowserIndex() async throws {
+    // Cross search chunk boundaries, with repeated sizes and implicit parents.
+    let listed = (1...8_200).reversed().map {
+        ArchiveEntry(path: "目录/Café-\($0).txt", size: Int64($0 % 2), isDirectory: false)
+    }
+    let index = try await ArchiveBrowserIndex.build(listed)
+    let matches = try await index.search("cafe", filter: .files)
+    precondition(matches == Array(listed.reversed()))
+    let order = [ArchiveEntrySortComparator(field: .size, order: .reverse)]
+    let tree = try await index.outline(folder: "", query: "", filter: .all, sortOrder: order)
+    let flat = try await index.outline(folder: "", query: "目录", filter: .files, sortOrder: order)
+    let expected = matches.filter { $0.size == 1 } + matches.filter { $0.size == 0 }
+    precondition(tree.children["目录"] == expected && flat.roots == expected)
+
+    let file = ArchiveEntry(path: "a", size: 1, isDirectory: false)
+    let child = ArchiveEntry(path: "a/b", size: 1, isDirectory: false)
+    do {
+        _ = try ArchiveEntry.selection(nil, in: [child, file])
+        fatalError("accepted a file as a parent")
+    } catch ArchiveReadError.extractionUnavailable {}
+    let duplicates = try await ArchiveBrowserIndex.build([file, file])
+    var detail = file
+    detail.packedSize = 2
+    let updated = try await duplicates.applyingMetadata([detail])
+    precondition(updated[file.id]?.isLink == true && updated[file.id]?.canExtract == false)
+
+    // Keep literal path bytes and field separators, including a final record without LF.
+    let listing = "Path = 日 = 志\r\nSize = 3\nPacked Size = 2\n\nPath = b\nSize = 0"
+    let parsed = try ArchiveReader.parseSevenZipListing(listing)
+    precondition(parsed.map(\.path) == ["日 = 志\r", "b"] && parsed[0].packedSize == 2)
+    do {
+        _ = try ArchiveReader.parseSevenZipListing("Path = a\nSize = 1\nSize = 2")
+        fatalError("accepted duplicate fields")
+    } catch ArchiveReadError.invalidListing {}
 }

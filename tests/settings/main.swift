@@ -145,6 +145,18 @@ MainActor.assumeIsolated {
         precondition(menu.item(withTitle: title)?.target === settings)
     }
 
+    for action in [PGPAction.decrypt, .verify] {
+        let panel = FileTools.pgpPanel(for: action)
+        precondition(panel.canChooseFiles && !panel.canChooseDirectories)
+        precondition(panel.allowsMultipleSelection == (action != .verify))
+        precondition(panel.allowedContentTypes.isEmpty)
+        for name in ["custom.bin", "without-extension"] {
+            let url = temp.appendingPathComponent(name)
+            precondition(panel.delegate?.panel?(panel, shouldEnable: url) ?? true)
+            precondition(!action.supports([url])) // Finder still filters by suffix.
+        }
+    }
+
     let documents = Bundle.main.infoDictionary!["CFBundleDocumentTypes"] as! [[String: Any]]
     let types = Set(documents.flatMap { $0["LSItemContentTypes"] as! [String] })
     precondition(documents.allSatisfy { $0["CFBundleTypeRole"] as? String == "Viewer"

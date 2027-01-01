@@ -2,8 +2,19 @@ import Foundation
 import Darwin
 
 extension ArchiveService {
+    // fnmatch otherwise counts UTF-8 bytes in the default C locale. Switch
+    // only the current thread for this synchronous match, never the process.
+    private static let patternLocale = newlocale(LC_CTYPE_MASK, "en_US.UTF-8", nil)
+
     static func excluded(_ patterns: [String], path: String, name: String) -> Bool {
-        patterns.contains { fnmatch($0, path, 0) == 0 || fnmatch($0, name, 0) == 0 }
+        guard !patterns.isEmpty else { return false }
+        let name = name.precomposedStringWithCanonicalMapping
+        let path = path.precomposedStringWithCanonicalMapping
+        let previous = patternLocale.flatMap { uselocale($0) }
+        defer { if let previous { uselocale(previous) } }
+        return patterns.contains { pattern in
+            fnmatch(pattern, pattern.contains("/") ? path : name, FNM_PATHNAME) == 0
+        }
     }
 
     // Match user patterns once with fnmatch. bsdtar gets a NUL-separated list
@@ -41,15 +52,21 @@ extension ArchiveService {
                 let path = ([source.lastPathComponent] + url.pathComponents.suffix(depth)).joined(separator: "/")
                 let skip = excluded(patterns, path: path, name: url.lastPathComponent)
                 if let writer, tar ? !skip : skip {
-                    if !tar && (path.contains("\r") || path.contains("\n")) {
+                    let record: Data
+                    do {
+                        record = tar ? Data(("./" + path + "\0").utf8) : try SevenZip.listRecord(path)
+                    } catch ArchiveReadError.unrepresentableName {
                         throw ArchiveError.failed("7-Zip 无法排除名称含换行符的项目。")
                     }
-                    let record = tar ? "./" + path + "\0" : path + "\n"
-                    try writer.write(contentsOf: Data(record.utf8))
+                    try writer.write(contentsOf: record)
                     wrotePaths = true
                 }
                 if skip {
-                    enumerator?.skipDescendants()
+                    // On macOS calling this on a file can skip the next sibling
+                    // directory, leaving its excluded descendants unfiltered.
+                    if let enumerator, try url.resourceValues(forKeys: keys).isDirectory == true {
+                        enumerator.skipDescendants()
+                    }
                 } else {
                     let values = try url.resourceValues(forKeys: keys)
                     let directory = values.isDirectory == true

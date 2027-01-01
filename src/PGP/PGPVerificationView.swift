@@ -71,7 +71,7 @@ struct PGPVerificationView: View {
         .padding(22)
         .onAppear {
             let candidate = signature.deletingPathExtension()
-            if (try? candidate.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true {
+            if candidate != signature, (try? candidate.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true {
                 original = candidate
             }
         }

@@ -61,7 +61,9 @@ struct ArchiveBrowserWindow: View {
                 .help("搜索").keyboardShortcut("f")
             Spacer()
             Button("添加文件…") { model.chooseFiles(to: "") }
-                .disabled(!model.canEdit).help(model.canEdit ? "添加到根目录" : ArchiveEditor.Failure.readOnly.localizedDescription)
+                .disabled(!model.canEdit)
+                .help(model.checkingEditability ? "正在检查能否编辑…" :
+                    (model.canEdit ? "添加到根目录" : ArchiveEditor.Failure.readOnly.localizedDescription))
             Group {
                 Button("校验") { model.verify() }
                 Button("解压所选项目…", action: chooseDestination)
@@ -203,16 +205,17 @@ struct ArchiveBrowserWindow: View {
                 Text(activity)
             } else if let error = model.extractionError ?? model.verificationError {
                 Text(error).lineLimit(3).help(error).foregroundStyle(.red).textSelection(.enabled)
-                Button {
-                    model.clearExtractionError()
-                    model.clearVerificationResult()
-                } label: { Image(systemName: "xmark.circle") }.buttonStyle(.plain).help("关闭提示")
+                Button(action: model.clearActionResult) {
+                    Image(systemName: "xmark.circle")
+                }.buttonStyle(.plain).help("关闭提示")
             } else if !model.showsPreview, let error = model.previewError {
                 Text(error).lineLimit(2).help(error).foregroundStyle(.red).textSelection(.enabled)
             } else if model.verificationPassed {
                 Label("校验通过", systemImage: "checkmark.circle").foregroundStyle(.green)
             } else if let notice = model.actionNotice {
                 Text(notice).foregroundStyle(.secondary)
+            } else if model.checkingEditability && !model.needsPassword {
+                Text("正在检查能否编辑…").foregroundStyle(.secondary)
             } else if !model.needsPassword {
                 Text(model.url.path).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).help(model.url.path)
             }
@@ -221,7 +224,7 @@ struct ArchiveBrowserWindow: View {
                 SecureField("压缩包密码", text: $password).frame(width: 210).focused($passwordFocused)
                     .onSubmit(unlock).onAppear { passwordFocused = true }
                     .onDisappear { password = "" }
-                Button("解锁", action: unlock).disabled(password.isEmpty).keyboardShortcut(.defaultAction)
+                Button(model.unlockTitle, action: unlock).disabled(password.isEmpty).keyboardShortcut(.defaultAction)
             }
             Button(model.busy ? "取消" : "关闭", action: close)
         }.padding(12)

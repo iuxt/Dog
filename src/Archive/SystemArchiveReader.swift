@@ -117,33 +117,58 @@ enum SystemArchiveReader {
         return .failed(message)
     }
 
-    // The same fork can be stored as a PAX xattr, an AppleDouble record folded
-    // into the next entry by libarchive, or both. Unknown metadata must keep
-    // the source archive. The extraction command deliberately skips xattrs.
-    private static func hasResourceFork(_ api: SystemArchiveAPI, _ entry: OpaquePointer) -> Bool {
+    // PAX attributes and AppleDouble metadata may both carry the same resource
+    // fork. The returned memory belongs to this header, until the next read.
+    private static func resourceFork(_ api: SystemArchiveAPI, _ entry: OpaquePointer) throws -> UnsafeRawBufferPointer? {
+        let failure = ArchiveReadError.resourceForkUnavailable
+        var fork: UnsafeRawBufferPointer?
+        func accept(_ data: UnsafeRawPointer?, count: Int) throws {
+            guard count != 0 else { return }
+            guard let data, count > 0 else { throw failure }
+            if let fork {
+                guard fork.count == count, let previous = fork.baseAddress, memcmp(previous, data, count) == 0 else {
+                    throw failure
+                }
+            } else {
+                fork = UnsafeRawBufferPointer(start: data, count: count)
+            }
+        }
+
         let attributes = api.resetAttributes(entry)
-        guard attributes >= 0 else { return true }
+        guard attributes >= 0 else { throw failure }
         for _ in 0..<attributes {
             var name: UnsafePointer<CChar>?
             var value: UnsafeRawPointer?
             var size = 0
-            guard api.nextAttribute(entry, &name, &value, &size) == 0, let name else { return true }
-            if size > 0 && strcmp(name, "com.apple.ResourceFork") == 0 { return true }
+            guard api.nextAttribute(entry, &name, &value, &size) == 0, let name else { throw failure }
+            if strcmp(name, "com.apple.ResourceFork") == 0 { try accept(value, count: size) }
         }
         var size = 0
-        guard let metadata = api.macMetadata(entry, &size) else { return size != 0 }
+        guard let metadata = api.macMetadata(entry, &size) else {
+            guard size == 0 else { throw failure }
+            return fork
+        }
         // AppleDouble uses a 26-byte header followed by big-endian triples
         // of (entry ID, offset, length). ID 2 contains the resource fork.
         guard size >= 26,
-              metadata.loadUnaligned(as: UInt32.self).bigEndian == 0x00051607 else { return true }
+              metadata.loadUnaligned(as: UInt32.self).bigEndian == 0x00051607 else { throw failure }
         let count = Int(metadata.loadUnaligned(fromByteOffset: 24, as: UInt16.self).bigEndian)
-        guard count <= (size - 26) / 12 else { return true }
+        guard count <= (size - 26) / 12 else { throw failure }
         for index in 0..<count {
             let offset = 26 + 12 * index
-            if metadata.loadUnaligned(fromByteOffset: offset, as: UInt32.self).bigEndian == 2,
-               metadata.loadUnaligned(fromByteOffset: offset + 8, as: UInt32.self) != 0 { return true }
+            guard metadata.loadUnaligned(fromByteOffset: offset, as: UInt32.self).bigEndian == 2 else { continue }
+            let start = Int(metadata.loadUnaligned(fromByteOffset: offset + 4, as: UInt32.self).bigEndian)
+            let length = Int(metadata.loadUnaligned(fromByteOffset: offset + 8, as: UInt32.self).bigEndian)
+            guard length > 0 else { continue }
+            guard start >= 26 + 12 * count, start <= size, length <= size - start else { throw failure }
+            try accept(metadata.advanced(by: start), count: length)
         }
-        return false
+        return fork
+    }
+
+    private static func hasResourceFork(_ api: SystemArchiveAPI, _ entry: OpaquePointer) -> Bool {
+        do { return try resourceFork(api, entry) != nil }
+        catch { return true } // Never authorize deletion when metadata is uncertain.
     }
 
     static func hasEntries(_ url: URL) throws -> Bool {
@@ -225,6 +250,7 @@ enum SystemArchiveReader {
         let fm = FileManager.default
         for entry in entries where entry.isDirectory {
             try Task.checkCancellation()
+            guard !entry.hasResourceFork else { throw ArchiveReadError.resourceForkUnavailable }
             try fm.createDirectory(at: directory.appendingPathComponent(entry.normalizedPath), withIntermediateDirectories: true)
         }
         var remaining = Dictionary(uniqueKeysWithValues: entries.filter { !$0.isDirectory }.map { ($0.path, $0) })
@@ -247,6 +273,16 @@ enum SystemArchiveReader {
                 try Data().write(to: output, options: .withoutOverwriting)
                 let handle = try FileHandle(forWritingTo: output)
                 defer { try? handle.close() }
+                if let fork = try resourceFork(api, entry) {
+                    let fd = handle.fileDescriptor
+                    guard selected.hasResourceFork,
+                          fsetxattr(fd, "com.apple.ResourceFork", fork.baseAddress, fork.count, 0, 0) == 0,
+                          fgetxattr(fd, "com.apple.ResourceFork", nil, 0, 0, 0) == fork.count else {
+                        throw ArchiveReadError.resourceForkUnavailable
+                    }
+                } else if selected.hasResourceFork {
+                    throw ArchiveReadError.resourceForkUnavailable
+                }
                 while true {
                     try Task.checkCancellation()
                     let count = api.read(reader, &buffer, buffer.count)

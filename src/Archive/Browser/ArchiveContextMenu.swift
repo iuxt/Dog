@@ -86,8 +86,8 @@ extension ArchiveOutline {
             view.dialog = .delete(entries)
         })
         if !model.canEdit && ready {
-            let item = NSMenuItem(title: "压缩包只读", action: nil, keyEquivalent: "")
-            item.toolTip = ArchiveEditor.Failure.readOnly.localizedDescription
+            let item = NSMenuItem(title: model.checkingEditability ? "正在检查能否编辑…" : "压缩包只读", action: nil, keyEquivalent: "")
+            if !model.checkingEditability { item.toolTip = ArchiveEditor.Failure.readOnly.localizedDescription }
             item.isEnabled = false
             menu.addItem(item)
         }
