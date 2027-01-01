@@ -175,8 +175,6 @@ final class SettingsController: NSObject, NSApplicationDelegate, NSWindowDelegat
         menu.addItem(withTitle: "验证分离签名…", action: #selector(verify), keyEquivalent: "").target = self
         menu.addItem(.separator())
         menu.addItem(withTitle: "设置…", action: #selector(openSettings), keyEquivalent: ",").target = self
-        updates.notesItem.target = self
-        updates.notesItem.action = #selector(openUpdates)
         updates.install(in: menu)
         menu.addItem(.separator())
         menu.addItem(withTitle: "退出 Dog", action: #selector(NSApplication.terminate(_:)),
@@ -215,7 +213,6 @@ final class SettingsController: NSObject, NSApplicationDelegate, NSWindowDelegat
 
     @objc func openSettings() { show(.general) }
     @objc private func openAbout() { show(.about) }
-    @objc private func openUpdates() { show(.updates) }
 
     func showFinder(_ tab: FinderTab) {
         show(.finder, tab: tab)

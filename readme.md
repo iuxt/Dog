@@ -22,8 +22,8 @@ DMG 安装后可直接用应用内的程序运行下文中的 `dog` 命令。已
 点击菜单栏黑柴图标，选择「设置…」。设置即时生效。右键菜单配置保存在 Dog 的应用支持目录，其余偏好保存在 UserDefaults 中。重复打开 Dog 可以回到设置窗口。
 
 - **常规**可控制登录时启动和菜单栏图标。隐藏图标后快捷键仍然可用，从「应用程序」重新打开 Dog，可在「常规」中恢复图标。登录项状态来自 macOS，若显示「待批准」，Dog 当前不会自动启动，可前往系统设置批准或取消注册。
-- **软件更新**默认每天通过 Sparkle 检查更新，自动下载，在退出时安装。检查频率可选每小时、每天或每周。关闭「自动检查更新」后，仍可从菜单栏或设置中点「检查更新…」。也可单独关闭「自动下载并安装」。
-- **关于 Dog**显示当前版本和第三方软件声明。点「查看更新日志」可进入「软件更新」，查看发布说明和完整提交记录。加载失败时可重试或打开 GitHub 发布页。发现新版本后，菜单栏会出现对应的更新日志入口。
+- **关于 Dog**显示当前版本和第三方软件声明，也可设置自动检查频率（每小时、每天或每周）和是否自动下载并安装。默认每天通过 Sparkle 检查更新，下载完成后在退出 Dog 时安装。
+- 无论是否开启自动检查，都可在「关于 Dog」或菜单栏点「检查更新…」。只有手动检查发现新版本时，Dog 才会下载更新日志并在更新弹窗中显示。打开设置和后台检查均不会加载日志。
 
 侧栏「工具」下的每一页都有三个标签。切换工具或关闭设置窗口后，Dog 会在本次运行期间保留各页选中的标签。编辑排除规则或文件模板时，如果从访达或菜单栏打开其他设置，Dog 会等你保存或取消后再跳转到最后选择的页面。
 
@@ -35,40 +35,43 @@ DMG 安装后可直接用应用内的程序运行下文中的 `dog` 命令。已
 
 在「压缩与解压」和「OpenPGP」的任意标签中，点窗口右上角的「文件操作」即可选择文件。菜单栏也有打开压缩包、压缩、自动解压、签名或加密、解密和验签入口，无需启用访达扩展。
 
-Sparkle 替换应用包，保留已保存的自定义套接字地址。它不会自动改写 Karabiner 配置。如果本机与发布包使用不同的签名证书，自动更新后可能需要重新授予辅助功能权限。希望一直使用本机证书时，请关闭「自动检查更新」并继续通过 `./update.sh` 更新。
+Sparkle 替换应用包，保留已保存的自定义套接字地址。它不会自动改写 Karabiner 配置。如果本机与发布包使用不同的签名证书，自动更新后可能需要重新授予辅助功能权限。希望一直使用本机证书时，请关闭「自动检查更新」并继续通过 `./build.sh` 更新应用。
 
 ### 从源码安装
 
-1. 安装支持 `send_user_command` 的 Karabiner-Elements 16 或更新版本。先打开一次，按提示启用后台服务、虚拟键盘驱动和辅助功能。首次使用 Swift 编译器可用 `xcode-select --install` 安装命令行工具。构建内置 OpenPGP 引擎还需要 Go 1.26.12 或更新版本，可用 `brew install go` 安装。首次构建会按 `Vendor/OpenPGP/go.sum` 下载并校验依赖。使用打包好的应用无需安装 Go、GnuPG 或 7-Zip。
-2. 确认钥匙串里有可用的 **Apple Development** 证书和对应私钥。只有一个有效身份时，脚本会自动选用。若有多个，请先按下方[代码签名](#代码签名)说明指定证书。在仓库根目录执行以下命令。
+在仓库根目录按需运行两个独立的脚本。首次安装并启用快捷键时，依次运行两条命令。以后只需运行对应的脚本。
 
 ```bash
-./update.sh
-~/.local/bin/dog status
+./build.sh     # 构建、签名、安装并启动 Dog.app
+./update.sh    # 同步 Karabiner 快捷键规则
 ```
 
-3. 在系统设置中允许 **Dog** 控制窗口。macOS 27.3 起的入口是「隐私与安全 → 系统与 App 保护覆盖」。macOS 27.0–27.2 中叫「设备控制和数据访问」，旧版系统中叫「辅助功能」。也可执行以下命令直接打开权限页。
+**构建应用**需要 Xcode 或命令行工具（`xcode-select --install`）、Go 1.26.12 或更新版本（`brew install go`），以及钥匙串中有效的 **Apple Development** 证书和对应私钥。若有多个证书，请按下方[代码签名](#代码签名)说明指定。首次构建会下载并校验 Sparkle 和 `Vendor/OpenPGP/go.sum` 中的依赖。使用打包好的应用无需安装 Go、GnuPG 或 7-Zip。
+
+`./build.sh` 每次都为本机重新打包并验签。验签通过后，脚本会请求正在运行的 Dog 退出，等待进程结束，再将新包安装到 `/Applications/Dog.app`，启动它并检查服务状态。已有的系统安装会被原子替换。如果原来从 `~/Applications/Dog.app` 启动，脚本也会退出该实例，保留用户目录下的旧副本。构建和安装无需 Karabiner，也不会修改它的配置。
+
+脚本在 `~/.local/bin/dog` 创建指向应用内程序的符号链接。命令行和后台服务共用同一份程序。要自定义命令目录，可用 `DOG_BIN_DIR="$HOME/bin" ./build.sh`，后续更新时也需指定同一目录。如果命令位置已有同名普通文件，脚本会先将它备份到 `~/Library/Application Support/Dog/Backups/`。
+
+**同步快捷键**前，请安装并打开一次支持 `send_user_command` 的 Karabiner-Elements 16 或更新版本，按提示启用后台服务、虚拟键盘驱动和辅助功能。`./update.sh` 用系统 Python 3 同步仓库中的规则到当前 Karabiner profile 和规则资源目录。无需签名证书或正在运行的 Dog，脚本不会构建或重启应用。
+
+同步时会保留配置文件的符号链接、其他规则的优先级、已有的禁用状态和注释。其他 profile 中的废弃规则会在切换并同步对应 profile 时清理。配置有变化时，原文件备份至 `~/.config/karabiner/karabiner.json.dog.backup`。
+
+**请通过脚本安装规则。** 仓库中的 JSON 是模板。直接导入会使用 Karabiner 默认地址，无法连接 Dog。脚本会写入本机的 Unix 数据报套接字绝对路径，默认为 `~/Library/Application Support/Dog/run/commands.sock`。如需自定义，每次运行 `./build.sh` 时用 `DOG_SOCKET` 指定独立私有目录下的绝对路径。路径最长 103 个 UTF-8 字节，父目录路径最长 92 个 UTF-8 字节。地址变更后运行 `./update.sh`，它会优先使用 `DOG_SOCKET`，其次读取安装时保存的地址，最后使用默认地址。
+
+**配置窗口权限**时，在系统设置中允许 **Dog** 控制窗口。macOS 27.3 起的入口是「隐私与安全 → 系统与 App 保护覆盖」。macOS 27.0–27.2 中叫「设备控制和数据访问」，旧版系统中叫「辅助功能」。也可执行以下命令直接打开权限页。
 
 ```bash
 open 'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility'
 ```
 
-若列表中没有该应用，点「+」，按 ⇧⌘G 输入 `~/Applications/Dog.app`，回车选中应用后点「添加」。请核对系统提示的[授权范围](https://support.apple.com/zh-cn/guide/mac-help/mchl211c911f/27/mac/27)。完整授权允许程序控制整台 Mac 和所有 App。当前版本在操作窗口前会检查全局权限，按 App 授权时可能无法通过检查。再次运行 `~/.local/bin/dog status` 查看 `accessibility` 是否为 `true`。通过终端直接运行窗口命令还需要终端的相应权限。
-
-**每次通过 `./update.sh` 成功安装都会重新打开 Dog**，即使程序和配置都没有变化。脚本按需编译，首次构建时从 GitHub 下载 Sparkle 并校验 SHA-256。每次编译后自动签名并验签，确认成功才退出旧应用。使用 `./update.sh --force` 可强制重新编译和签名。
-
-脚本将应用安装到 `~/Applications/Dog.app`，并在 `~/.local/bin/dog` 创建指向应用内程序的符号链接。命令行和后台服务共用同一份程序。要自定义命令目录，可用 `DOG_BIN_DIR="$HOME/bin" ./update.sh`，后续更新时也需指定同一目录。如果命令位置已有同名普通文件，脚本会先将它备份到 `~/Library/Application Support/Dog/Backups/`。
-
-服务响应检查成功后，脚本才同步当前 Karabiner profile 和规则资源。同步时会保留配置文件的符号链接、其他规则的优先级、已有的禁用状态和注释。其他 profile 中的废弃规则会在切换并同步对应 profile 时清理。配置有变化时，原文件备份至 `~/.config/karabiner/karabiner.json.dog.backup`。
-
-**请通过脚本安装规则。** 仓库中的 JSON 是模板。同步时会写入本机专用的 Unix 数据报套接字绝对路径。直接导入原始 JSON 会使用 Karabiner 默认地址，无法连接此服务。默认地址为 `~/Library/Application Support/Dog/run/commands.sock`，父目录只有当前用户可访问。需要自定义时，在每次更新时用 `DOG_SOCKET` 指定独立私有目录下的绝对路径，最长 103 个 UTF-8 字节，父目录路径最长 92 个 UTF-8 字节，以便状态查询创建临时地址。脚本会把地址写入应用包和快捷键规则，双击启动、登录自启和命令行查询均可直接使用。
+若列表中没有该应用，点「+」，按 ⇧⌘G 输入 `/Applications/Dog.app`，回车选中应用后点「添加」。请核对系统提示的[授权范围](https://support.apple.com/zh-cn/guide/mac-help/mchl211c911f/27/mac/27)。完整授权允许程序控制整台 Mac 和所有 App。当前版本在操作窗口前会检查全局权限，按 App 授权时可能无法通过检查。再次运行 `~/.local/bin/dog status` 查看 `accessibility` 是否为 `true`。通过终端直接运行窗口命令还需要终端的相应权限。
 
 ### 启动与退出
 
-双击 `~/Applications/Dog.app` 即可在后台运行。应用没有 Dock 图标，重复打开会在已运行的实例中显示设置。也可以在终端执行以下命令。
+双击 `/Applications/Dog.app` 即可在后台运行。应用没有 Dock 图标，重复打开会在已运行的实例中显示设置。也可以在终端执行以下命令。
 
 ```bash
-open -g "$HOME/Applications/Dog.app"
+open -g /Applications/Dog.app
 ~/.local/bin/dog status
 ```
 
@@ -78,32 +81,32 @@ open -g "$HOME/Applications/Dog.app"
 
 ### 代码签名
 
-`./update.sh` 和 `./scripts/build.py` 共用 [签名逻辑](scripts/signing.py)。本机优先使用 `MACOS_SIGN_IDENTITY`，其次使用 `./update.sh` 成功安装后保存在 `~/Library/Application Support/Dog/signing-identity` 的 SHA-1 指纹。没有指定或保存的指纹时，自动选择唯一有效的 Apple Development 身份。打包不会改变安装时保存的指纹。
+`./build.sh` 和 `./scripts/build.py` 共用 [签名逻辑](scripts/signing.py)。本机优先使用 `MACOS_SIGN_IDENTITY`，其次使用 `./build.sh` 成功安装后保存在 `~/Library/Application Support/Dog/signing-identity` 的 SHA-1 指纹。没有指定或保存的指纹时，自动选择唯一有效的 Apple Development 身份。单独运行 `./scripts/build.py` 打包 DMG 不会改变安装时保存的指纹。
 
-构建时依次签名 Sparkle.framework、内置工具（7zz、pigz、dog-pgp）、DogFinder.appex、Dog.app 和 DMG。访达扩展标识为 `iuxt.dog.finder`，架构、版本和签名身份与主程序一致。应用和镜像分别使用 `iuxt.dog` 和 `iuxt.dog.dmg` 标识符，验签时核对证书指纹。找不到匹配身份或验签失败都会停止构建，`--no-check` 也不会跳过签名。
+构建时依次签名 Sparkle.framework、内置工具（7zz、pigz、dog-pgp）、DogFinder.appex 和 Dog.app。生成 DMG 时还会签名磁盘镜像。访达扩展标识为 `iuxt.dog.finder`，架构、版本和签名身份与主程序一致。应用和镜像分别使用 `iuxt.dog` 和 `iuxt.dog.dmg` 标识符，验签时核对证书指纹。找不到匹配身份或验签失败都会停止构建，`--no-check` 也不会跳过签名。
 
 如果有多个有效身份，或需要更换证书，先列出钥匙串中的身份，再将下方示例中的占位文字替换成所选 Apple Development 证书的 40 位指纹。也可以使用完整证书名称。
 
 ```bash
 security find-identity -v -p codesigning
-MACOS_SIGN_IDENTITY="<40 位 SHA-1 指纹>" ./update.sh
+MACOS_SIGN_IDENTITY="<40 位 SHA-1 指纹>" ./build.sh
 MACOS_SIGN_IDENTITY="<40 位 SHA-1 指纹>" ./scripts/build.py
 ```
 
-已安装的程序使用临时签名或签名与所选证书不匹配时，脚本会从源码重新编译。找不到指定证书、有多个匹配项、签名失败或新程序验签失败时，脚本会在替换程序和重启服务前退出。
+找不到指定证书、有多个匹配项、签名失败或新程序验签失败时，脚本会在替换程序和重启服务前退出。
 
 固定安装路径、证书和签名标识符有助于 macOS 在更新后识别同一程序并保留窗口控制权限。首次从临时签名切换到开发者签名、更换证书或移动程序后，可能需要重新授权。有关程序身份的判断方式，参见 [Apple 的代码签名说明](https://developer.apple.com/documentation/technotes/tn3127-inside-code-signing-requirements/)。
 
 ### 换一台 Mac 构建
 
-复制项目源码到新 Mac 即可，不需要复制原电脑的私钥或 `signing-identity` 文件。安装 Xcode 或命令行工具以及 Go，启动一次 Karabiner-Elements，确保新机钥匙串有有效的 Apple Development 签名身份。缺少证书时，可在 [Xcode 的账户设置](https://developer.apple.com/documentation/xcode/sharing-your-teams-signing-certificates)中选中团队，打开「Manage Certificates」，点「+」创建 Apple Development 证书。
+复制项目源码到新 Mac 即可，不需要复制原电脑的私钥或 `signing-identity` 文件。安装 Xcode 或命令行工具以及 Go，确保新机钥匙串有有效的 Apple Development 签名身份。缺少证书时，可在 [Xcode 的账户设置](https://developer.apple.com/documentation/xcode/sharing-your-teams-signing-certificates)中选中团队，打开「Manage Certificates」，点「+」创建 Apple Development 证书。
 
-在项目根目录运行 `./update.sh` 即可在新机上编译、签名并安装。若迁移助理带来了旧证书指纹，或新机有多个证书，用上面的 `MACOS_SIGN_IDENTITY` 选择新机证书。首次在新机使用窗口快捷键时，请在该机确认窗口控制权限。
+在项目根目录运行 `./build.sh` 即可在新机上编译、签名并安装。启动一次 Karabiner-Elements 后，运行 `./update.sh` 同步规则。若迁移助理带来了旧证书指纹，或新机有多个证书，用上面的 `MACOS_SIGN_IDENTITY` 选择新机证书。首次在新机使用窗口快捷键时，请在该机确认窗口控制权限。
 
 ### 服务检查
 
 ```bash
-codesign --verify --strict --verbose=2 "$HOME/Applications/Dog.app"
+codesign --verify --strict --verbose=2 /Applications/Dog.app
 ~/.local/bin/dog status
 tail -n 20 ~/Library/Logs/Dog/service.log
 ```
@@ -300,7 +303,7 @@ Swift 程序也支持直接调用。窗口操作期间会忽略新的窗口命�
 
 黑柴图标的源文件是 [AppIcon.icon](Resources/AppIcon.icon)，可用 Icon Composer 打开。[五个 SVG 图层](Resources/AppIcon.icon/Assets) 共用 1024 × 1024 画布，圆角由 macOS 裁切。修改图形时编辑 SVG，调整图层顺序和外观时使用 Icon Composer。
 
-`./update.sh` 使用 Xcode 26 或更新版本的 `actool` 编译图标。只有命令行工具或使用旧版 Xcode 时，脚本会打包 [AppIcon.icns](Resources/AppIcon.icns)。修改源文件后，在仓库根目录用完整的 Xcode 同步这份备用图标。
+`./build.sh` 使用 Xcode 26 或更新版本的 `actool` 编译图标。只有命令行工具或使用旧版 Xcode 时，脚本会打包 [AppIcon.icns](Resources/AppIcon.icns)。修改源文件后，在仓库根目录用完整的 Xcode 同步这份备用图标。
 
 ```bash
 (
@@ -320,7 +323,7 @@ Swift 程序也支持直接调用。窗口操作期间会忽略新的窗口命�
 
 运行 `python3 tests/test_file_tools.py` 验证压缩与分卷、原件保护、浏览与编辑、选择解压、密钥管理、密码和公钥加解密及签名验签。测试临时打包真实工具，在独立的临时目录生成测试密钥。OpenPGP 引擎测试可运行 `(cd Vendor/OpenPGP && go test -mod=readonly ./...)`。
 
-在有图形界面的 Mac 上运行 `python3 tests/test_settings.py`，验证设置窗口、菜单栏、文件打开与预览、登录项状态、更新偏好和日志链接。测试还会检查访达请求能否打开文件模板、编辑排除规则时能否延后跳转，以及切换标签后能否保留密钥导入提示。测试应用使用独立的应用标识和构建所用的 Sparkle 框架，模拟登录项、访达扩展和 OpenPGP 引擎。首次运行会下载并校验 Sparkle。
+在有图形界面的 Mac 上运行 `python3 tests/test_settings.py`，验证设置窗口、菜单栏、文件打开与预览、登录项状态、更新偏好和更新日志的下载条件。测试还会检查访达请求能否打开文件模板、编辑排除规则时能否延后跳转，以及切换标签后能否保留密钥导入提示。测试应用使用独立的应用标识和构建所用的 Sparkle 框架，模拟登录项、访达扩展和 OpenPGP 引擎。首次运行会下载并校验 Sparkle。
 
 ## 版本与发布
 
@@ -338,10 +341,10 @@ Swift 程序也支持直接调用。窗口操作期间会忽略新的窗口命�
 
 1. 任选一条命令递增版本，分别为 `./scripts/version.py bump-patch`、`./scripts/version.py bump-minor` 或 `./scripts/version.py bump-major`。要添加本次补充说明，可在根目录编写 `RELEASE_NOTES.md`，下次发布前更新或移除。安装说明维护在 [installation.md](.github/installation.md)。
 2. 提交 `VERSION`、`Info.plist` 及其他相关改动。**任何分支的推送只要变更根目录的 `VERSION`，都会触发公开发布**。首次加入该文件也会触发。只有版本号高于所有已发布的稳定版时，才会将该版本设为最新版本并切换 Sparkle 更新源。
-3. 在 [Actions](https://github.com/iuxt/Dog/actions/workflows/release.yml) 确认构建和签名成功，核对 [Releases](https://github.com/iuxt/Dog/releases) 中的 `v<版本>` 标签、更新日志、通用 DMG 和 `appcast.xml`。
+3. 在 [Actions](https://github.com/iuxt/Dog/actions/workflows/release.yml) 确认构建和签名成功，核对 [Releases](https://github.com/iuxt/Dog/releases) 中的 `v<版本>` 标签、发布说明、通用 DMG、同名的 `.md` 更新日志和 `appcast.xml`。
 
 GitHub Actions 使用 `xcode-27` 运行器，签名前校验 Xcode 和 macOS SDK 主版本均为 27。最低部署版本仍为 macOS 13。
 
 GitHub Actions 从仓库密钥 `MACOS_CERTIFICATE_P12`（Base64 编码的 Apple Development 证书及其私钥）和 `MACOS_CERTIFICATE_PASSWORD`（副本的导入密码）加载签名身份。工作流通过 [ci-build.sh](scripts/ci-build.sh) 创建临时钥匙串，仅从中选证，调用 `./scripts/build.py` 完成构建和验签，退出时清理。换证时同时更新这两个密钥。切勿提交证书包或密码。
 
-工作流从上一个可达的正式版本标签开始提取最多 100 条非合并、非纯版本号提交，按时间倒序排列。首次发布读取全部历史。DMG 签名放在清单的 `sparkle:edSignature` 中，清单本身也签名。应用仅内置对应公钥。仓库 Actions 密钥 `SPARKLE_PRIVATE_KEY` 只在签名步骤传给 Sparkle 工具，勿将私钥放进项目。
+工作流从上一个可达的正式版本标签开始提取最多 100 条非合并、非纯版本号提交，按时间倒序排列。首次发布读取全部历史。更新日志单独发布为 Markdown 文件，安装说明仅附在 GitHub 发布页。DMG 和更新日志的签名分别放在更新清单对应的 `sparkle:edSignature` 属性中，清单本身也签名。应用仅内置对应公钥。仓库 Actions 密钥 `SPARKLE_PRIVATE_KEY` 只在签名步骤传给 Sparkle 工具，勿将私钥放进项目。

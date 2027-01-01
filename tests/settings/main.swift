@@ -234,12 +234,6 @@ MainActor.assumeIsolated {
     settings.applicationDidBecomeActive(Notification(name: NSApplication.didBecomeActiveNotification))
     precondition(settings.loginEnabled)
 
-    let history = "\(repository)/compare/v1...v2"
-    let notes = ReleaseNotes.Summary("## 更新日志\r\n- 标题\r\n[完整提交记录](\(history))\r\n## 安装说明\r\n正文", tag: "v2")
-    precondition(notes.history?.absoluteString == history && String(notes.content.characters) == "• 标题")
-    let legacy = ReleaseNotes.Summary("旧版说明", tag: "v1")
-    precondition(legacy.history?.absoluteString == "\(repository)/commits/v1")
-
     let updates = settings.updates
     precondition(updates.started && updates.automatic && updates.downloads && updates.frequency == .daily)
     updates.frequency = .weekly
@@ -254,32 +248,31 @@ MainActor.assumeIsolated {
     // Exercise Sparkle delegate transitions without starting a second update cycle.
     let sender = SPUUpdater(hostBundle: .main, applicationBundle: .main,
                             userDriver: SPUStandardUserDriver(hostBundle: .main, delegate: nil), delegate: nil)
-    let release = UpdateRelease(version: "2", tag: "v2", description: "签名清单")
-    updates.showRelease(release) { _ in "迟到的 GitHub 日志" }
-    precondition(!updates.notesItem.isHidden)
-    precondition(updates.state.release?.summary.content == AttributedString("签名清单"))
+    let item = SUAppcastItem.empty()
+    func allowsNotes() -> Bool {
+        updates.updater(sender, shouldDownloadReleaseNotesForUpdate: item)
+    }
+    precondition(menu.item(withTitle: "检查更新…")?.target === updates)
+    precondition(!allowsNotes() && !updates.standardUserDriverShouldShowVersionHistory(for: item))
+    for check in [SPUUpdateCheck.updatesInBackground, .updateInformation] {
+        try! updates.updater(sender, mayPerform: check)
+        precondition(!allowsNotes())
+        updates.updater(sender, didFinishUpdateCycleFor: check, error: nil)
+    }
     try! updates.updater(sender, mayPerform: .updates)
-    guard case .checking = updates.state, updates.notesItem.isHidden else { fatalError("stale release") }
+    guard case .checking = updates.state else { fatalError("missing check") }
+    precondition(allowsNotes())
     updates.updater(sender, didFinishUpdateCycleFor: .updates, error: URLError(.notConnectedToInternet))
-    guard case .failed = updates.state, updates.state.release == nil else { fatalError("missing failure") }
+    guard case .failed = updates.state, !allowsNotes() else { fatalError("missing failure") }
 
     let noUpdate = NSError(domain: SUSparkleErrorDomain, code: Int(SUError.noUpdateError.rawValue))
-    try! updates.updater(sender, mayPerform: .updatesInBackground)
+    try! updates.updater(sender, mayPerform: .updates)
     updates.updaterDidNotFindUpdate(sender, error: noUpdate)
-    updates.updater(sender, didFinishUpdateCycleFor: .updatesInBackground, error: noUpdate)
-    guard case .noUpdate = updates.state else { fatalError("lost no-update result") }
+    updates.updater(sender, didFinishUpdateCycleFor: .updates, error: noUpdate)
+    guard case .noUpdate = updates.state, !allowsNotes() else { fatalError("lost no-update result") }
     try! updates.updater(sender, mayPerform: .updates)
     updates.updater(sender, didFinishUpdateCycleFor: .updates, error: URLError(.cancelled))
     guard case .idle = updates.state else { fatalError("cancel reported as failure") }
-
-    updates.showRelease(release) { _ in "修订后的说明" }
-    let deadline = Date().addingTimeInterval(2)
-    while updates.state.release?.githubBody == nil && Date() < deadline {
-        RunLoop.main.run(until: Date().addingTimeInterval(0.01))
-    }
-    precondition(updates.state.release?.summary.content == AttributedString("修订后的说明"))
-    updates.updater(sender, didFinishUpdateCycleFor: .updates, error: URLError(.timedOut))
-    precondition(updates.state.release == nil && updates.notesItem.isHidden)
 
     settings.showMenuBarIcon = false
     precondition(settings.statusItem?.isVisible == false)
@@ -288,7 +281,7 @@ MainActor.assumeIsolated {
     precondition(settings.page == .general)
     let window = app.windows.first { $0.isVisible && $0.styleMask.contains(.closable) }!
     precondition(SettingsPage.tools == [.finder, .archive, .pgp])
-    precondition(SettingsPage.primary == [.general, .updates, .about])
+    precondition(SettingsPage.primary == [.general, .about])
     precondition(FinderTab.allCases.map(\.rawValue) == ["扩展与显示", "菜单项目", "文件模板"])
     precondition(ArchiveTab.allCases.map(\.rawValue) == ["压缩偏好", "快捷操作", "文件关联"])
     precondition(PGPTab.allCases.map(\.rawValue) == ["密钥管理", "加密偏好", "文件关联"])
@@ -298,6 +291,12 @@ MainActor.assumeIsolated {
         window.contentView?.layoutSubtreeIfNeeded()
         precondition(window.isVisible && window.attachedSheet == nil)
     }
+    renderSettings()
+    precondition(settingsButton("检查更新…", in: window) == nil)
+    settings.showMenuBarIcon = true
+    pressSettingsButton("Dog 菜单", in: window)
+    renderSettings()
+    precondition(settingsButton("检查更新…", in: window) == nil)
     settings.page = .archive
     defaults.set(true, forKey: "archiveExcludeFiles")
     renderSettings()
@@ -385,8 +384,16 @@ MainActor.assumeIsolated {
     precondition(window.attachedSheet == nil)
     precondition(settings.page == .finder && settings.finderTab == .templates)
     precondition(Bundle.main.url(forResource: "THIRD_PARTY_NOTICES", withExtension: "md") != nil)
-    settings.page = .about
+    menu.performActionForItem(at: menu.indexOfItem(withTitle: "关于 Dog"))
     renderSettings()
+    precondition(settings.page == .about)
+    waitForUI { settingsButton("检查更新…", in: window)?.isAccessibilityEnabled?() == true }
+    precondition(settingsButton("查看更新日志", in: window) == nil)
+    precondition(!menu.items.contains { $0.title.contains("更新日志") })
+    pressSettingsButton("查看声明", in: window)
+    waitForUI { window.attachedSheet != nil }
+    pressSettingsButton("完成", in: window.attachedSheet!)
+    waitForUI { window.attachedSheet == nil }
     window.close()
     _ = settings.applicationShouldHandleReopen(app, hasVisibleWindows: false)
     precondition(window.isVisible && settings.page == .general)

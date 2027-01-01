@@ -40,7 +40,7 @@ def previous_tag(version):
                *["--match=" + tag for tag in tags], "HEAD")
 
 
-def notes(version):
+def changelog(version):
     previous = previous_tag(version)
     tag = "v" + version
     history = previous + "..HEAD" if previous else "HEAD"
@@ -51,7 +51,6 @@ def notes(version):
     extra = ROOT / "RELEASE_NOTES.md"
     if extra.is_file():
         sections.append(extra.read_text(encoding="utf-8").strip())
-    sections.append((ROOT / ".github/installation.md").read_text(encoding="utf-8").strip())
     return "\n\n".join(s for s in sections if s) + "\n"
 
 
@@ -64,28 +63,38 @@ def sign(version, body, key):
         archives = Path(tmp) / "archives"
         archives.mkdir()
         os.link(dmg, archives / dmg.name)
-        (archives / dmg.with_suffix(".md").name).write_text(body, encoding="utf-8")
+        notes = archives / dmg.with_suffix(".md").name
+        notes.write_text(body, encoding="utf-8")
 
         def tool(name, *args):
             subprocess.run([sdk / "bin" / name, "--ed-key-file", "-", *args],
                            input=key, check=True)
 
-        tool("generate_appcast", "--download-url-prefix", prefix, "--embed-release-notes",
+        # The macOS Markdown renderer can display Sparkle's signing comment as literal text.
+        tool("generate_appcast", "--download-url-prefix", prefix, "--release-notes-url-prefix", prefix,
+             "--disable-signing-warning",
              "--full-release-notes-url", f"{REPOSITORY}/releases/tag/v{version}", archives)
         feed = archives / "appcast.xml"
         channel = ET.parse(feed).find("channel")
         if (channel is None or channel.findtext(NS + "bundleIdentifier") != "iuxt.dog"
                 or channel.findtext("item/" + NS + "version") != version
                 or channel.findtext("item/" + NS + "shortVersionString") != version
-                or not channel.findtext("item/description")):
+                or channel.find("item/description") is not None):
             raise ValueError("更新清单的应用、版本或更新日志不正确")
+        link = channel.find("item/" + NS + "releaseNotesLink")
+        if (link is None or link.text != prefix + notes.name
+                or link.get(NS + "length") != str(notes.stat().st_size)
+                or not link.get(NS + "edSignature")):
+            raise ValueError("更新清单缺少正确的更新日志下载信息或签名")
         enclosure = channel.find("item/enclosure")
         if (enclosure is None or enclosure.get("url") != prefix + dmg.name
                 or enclosure.get("length") != str(dmg.stat().st_size)
                 or not enclosure.get(NS + "edSignature")):
             raise ValueError("更新清单缺少正确的 DMG 下载信息或签名")
         tool("sign_update", "--verify", dmg, enclosure.get(NS + "edSignature"))
+        tool("sign_update", "--verify", notes, link.get(NS + "edSignature"))
         tool("sign_update", "--verify", feed)
+        notes.replace(DIST / notes.name)
         feed.replace(DIST / feed.name)
 
 
@@ -96,7 +105,9 @@ def main():
         latest = should_mark_latest(version, sys.stdin.read().splitlines())
         print("--latest=true" if latest else "--latest=false")
         return
-    body = notes(version)
+    changes = changelog(version)
+    installation = (ROOT / ".github/installation.md").read_text(encoding="utf-8").strip()
+    body = changes + "\n" + installation + "\n"
     if sys.argv[1:] == ["--notes-only"]:
         print(body, end="")
         return
@@ -104,7 +115,7 @@ def main():
         sys.exit("用法：scripts/release.py [--notes-only | --latest-flag]")
     if not key:
         sys.exit("缺少 SPARKLE_PRIVATE_KEY，已停止发布")
-    sign(version, body, key)
+    sign(version, changes, key)
     (DIST / "release.md").write_text(body, encoding="utf-8")
 
 

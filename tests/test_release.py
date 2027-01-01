@@ -174,6 +174,52 @@ cat "$HOME/identities"
         self.assertIn("- change 101\n- change 100", body)
         self.assertNotIn("- change 1\n", body)
 
+    def test_signed_changelog_is_published_separately(self):
+        self.git("init", "-b", "main")
+        self.commit("修复显示问题")
+        dist = self.repo / "dist"
+        dist.mkdir()
+        name = "Dog-1.2.3-macOS-universal"
+        (dist / (name + ".dmg")).write_bytes(b"DMG")
+        # Stand in for the SDK so this test needs neither a network nor a signing identity.
+        (self.repo / "scripts/sparkle.py").write_text("""
+from pathlib import Path
+def unpack(sdk):
+    sdk.mkdir()
+    (sdk / "bin").symlink_to(Path.cwd())
+""")
+        generator = self.repo / "generate_appcast"
+        generator.write_text('''#!/usr/bin/env python3
+from pathlib import Path
+import sys
+assert "--embed-release-notes" not in sys.argv
+prefix = sys.argv[sys.argv.index("--release-notes-url-prefix") + 1]
+root = Path(sys.argv[-1])
+notes = next(root.glob("*.md"))
+dmg = next(root.glob("*.dmg"))
+(root / "appcast.xml").write_text(f"""<rss xmlns:s="http://www.andymatuschak.org/xml-namespaces/sparkle">
+<channel><s:bundleIdentifier>iuxt.dog</s:bundleIdentifier><item>
+<s:version>1.2.3</s:version><s:shortVersionString>1.2.3</s:shortVersionString>
+<s:releaseNotesLink s:edSignature="notes" s:length="{notes.stat().st_size}">{prefix}{notes.name}</s:releaseNotesLink>
+<enclosure url="{prefix}{dmg.name}" length="3" s:edSignature="dmg"/>
+</item></channel></rss>""")
+''')
+        generator.chmod(0o755)
+        verifier = self.repo / "sign_update"
+        verifier.write_text("""#!/bin/sh
+test "$3" = "--verify" || exit 1
+echo "$(basename "$4") $5" >> verified
+""")
+        verifier.chmod(0o755)
+        with patch.dict(os.environ, SPARKLE_PRIVATE_KEY="test"):
+            subprocess.run([self.repo / "scripts/release.py"], cwd=self.repo, check=True)
+        notes = (dist / (name + ".md")).read_text()
+        self.assertIn("- 修复显示问题", notes)
+        self.assertNotIn("## 安装说明", notes)
+        self.assertIn("## 安装说明", (dist / "release.md").read_text())
+        self.assertNotIn("- 修复显示问题", (dist / "appcast.xml").read_text())
+        self.assertIn(name + ".md notes", (self.repo / "verified").read_text().splitlines())
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

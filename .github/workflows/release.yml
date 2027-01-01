@@ -71,11 +71,13 @@ jobs:
           latest_flag="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
             --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name' \
             | ./scripts/release.py --latest-flag)"
+          archive="Dog-$VERSION-macOS-universal"
           gh release create "$tag" --target "$GITHUB_SHA" --title "Dog $tag" \
             --notes-file dist/release.md "$latest_flag" \
-            "dist/Dog-$VERSION-macOS-universal.dmg" dist/appcast.xml
+            "dist/$archive.dmg" "dist/$archive.md" dist/appcast.xml
           gh release view "$tag" --json tagName,url,assets | jq -e \
-            --arg tag "$tag" --arg dmg "Dog-$VERSION-macOS-universal.dmg" '
+            --arg tag "$tag" --arg archive "$archive" '
             select(.tagName == $tag and
-                   ([.assets[] | select(.size > 0) | .name] | index($dmg) != null and index("appcast.xml") != null))
+                   ([$archive + ".dmg", $archive + ".md", "appcast.xml"] -
+                    [.assets[] | select(.size > 0) | .name] == []))
             | {tagName,url,assets:[.assets[].name]}'

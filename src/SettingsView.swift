@@ -2,13 +2,12 @@
 import ServiceManagement
 import SwiftUI
 
-// Add tool pages as cases with a symbol and a detail view. Only the three
-// app-wide pages belong in the first group.
+// Add tool pages as cases with a symbol and a detail view.
 enum SettingsPage: String, CaseIterable, Identifiable {
-    case general = "常规", updates = "软件更新", about = "关于 Dog"
+    case general = "常规", about = "关于 Dog"
     case finder = "右键菜单", archive = "压缩与解压", pgp = "OpenPGP"
 
-    static let primary: [Self] = [.general, .updates, .about]
+    static let primary: [Self] = [.general, .about]
     static let tools = allCases.filter { !primary.contains($0) }
     var id: Self { self }
     var icon: (String, Color) {
@@ -17,7 +16,6 @@ enum SettingsPage: String, CaseIterable, Identifiable {
         case .archive: return ("archivebox.fill", .orange)
         case .pgp: return ("lock.shield.fill", .purple)
         case .general: return ("gearshape.fill", .gray)
-        case .updates: return ("arrow.triangle.2.circlepath", .blue)
         case .about: return ("info.circle", .indigo)
         }
     }
@@ -44,10 +42,6 @@ enum SettingsArtwork {
 struct SettingsView: View {
     @ObservedObject var settings: SettingsController
     @ObservedObject var updates: DogUpdates
-    private enum NotesLoad {
-        case loading, loaded(ReleaseNotes.Summary), failed
-    }
-    @State private var currentNotes = NotesLoad.loading
     @State private var showingNotices = false
     @State private var columns: NavigationSplitViewVisibility = .all
 
@@ -104,7 +98,6 @@ struct SettingsView: View {
                         }
                     }
                 case .general: Form { general }
-                case .updates: Form { softwareUpdates }
                 case .about: Form { about }
                 }
             }
@@ -156,7 +149,7 @@ struct SettingsView: View {
     }
 
     @ViewBuilder private var general: some View {
-        MenuPreview(settings: settings, updates: updates)
+        MenuPreview(settings: settings)
             .clipShape(RoundedRectangle(cornerRadius: 15)).listRowInsets(EdgeInsets())
         Section("启动与显示") {
             if settings.loginStatus == .requiresApproval {
@@ -184,35 +177,27 @@ struct SettingsView: View {
         }
     }
 
-    private var status: some View {
-        HStack(spacing: 12) {
-            if case .checking = updates.state {
-                ProgressView().controlSize(.small)
-            } else {
-                logo(48)
-            }
-            VStack(alignment: .leading, spacing: 3) {
-                Text(updates.started ? updates.state.title : "更新服务不可用").fontWeight(.medium)
-                if case .failed(let message) = updates.state {
-                    Text(message).font(.callout).foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                let schedule = updates.automatic ? updates.frequency.title + "自动检查" : "仅手动检查"
-                Text("版本 " + dogVersion + " · " + schedule).font(.callout).foregroundStyle(.secondary)
-            }
-            Spacer()
-            Button("检查更新…", action: updates.check).disabled(!updates.canCheck)
-        }.padding(.vertical, 4)
-    }
+    @ViewBuilder private var about: some View {
+        VStack(spacing: 5) {
+            logo(76)
+            Text("Dog").font(.title.bold())
+            Text("macOS 轻量工具集").foregroundStyle(.secondary)
+        }.frame(maxWidth: .infinity).padding(.vertical, 6)
 
-    @ViewBuilder private var softwareUpdates: some View {
-        status
-        if let release = updates.state.release {
-            Section("Dog \(release.version) 更新日志") {
-                notes(release.summary)
+        Section("软件更新") {
+            LabeledContent {
+                if case .checking = updates.state {
+                    ProgressView().controlSize(.small)
+                }
+                Button("检查更新…", action: updates.check).disabled(!updates.canCheck)
+            } label: {
+                Text("当前版本 " + dogVersion)
+                if !updates.started {
+                    Text("更新服务不可用")
+                } else if let status = updates.state.title {
+                    Text(status).fixedSize(horizontal: false, vertical: true)
+                }
             }
-        }
-        Section("自动更新") {
             Toggle("自动检查更新", isOn: $updates.automatic)
             Picker("检查频率", selection: $updates.frequency) {
                 ForEach(UpdateFrequency.allCases, id: \.self) { Text($0.title).tag($0) }
@@ -222,28 +207,7 @@ struct SettingsView: View {
                 Text("下载完成后，在退出 Dog 时安装。")
             }.accessibilityLabel("自动下载并安装").disabled(!updates.automatic)
         }.disabled(!updates.started)
-        installedReleaseNotes
-    }
 
-    @ViewBuilder private func notes(_ summary: ReleaseNotes.Summary) -> some View {
-        Text(summary.content).lineSpacing(4).textSelection(.enabled)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .fixedSize(horizontal: false, vertical: true)
-        if let url = summary.history { Link("完整提交记录", destination: url) }
-    }
-
-    @ViewBuilder private var about: some View {
-        VStack(spacing: 6) {
-            logo(94)
-            Text("Dog").font(.title.bold())
-            Text("版本 " + dogVersion).foregroundStyle(.secondary)
-            Text("macOS 轻量工具集").foregroundStyle(.secondary)
-        }.frame(maxWidth: .infinity).padding(.vertical, 8)
-        LabeledContent {
-            Button("查看更新日志") { settings.page = .updates }
-        } label: {
-            Label("软件更新", systemImage: "arrow.triangle.2.circlepath")
-        }
         LabeledContent {
             Button("查看声明") { showingNotices = true }
         } label: {
@@ -265,32 +229,6 @@ struct SettingsView: View {
                     Button("完成") { showingNotices = false }.keyboardShortcut(.defaultAction)
                 }
             }.padding(20).frame(width: 530, height: 420)
-        }
-    }
-
-    private var installedReleaseNotes: some View {
-        Section(dogVersion + " 更新日志") {
-            switch currentNotes {
-            case .loaded(let summary):
-                notes(summary)
-            case .failed:
-                HStack {
-                    Text("暂时无法载入更新日志。").foregroundStyle(.secondary)
-                    Spacer()
-                    Button("重试") { currentNotes = .loading }
-                }
-            case .loading:
-                ProgressView("正在载入更新日志…").controlSize(.small)
-                    .task {
-                        let tag = "v" + dogVersion
-                        let body = await ReleaseNotes.fetch(tag: tag)
-                        guard !Task.isCancelled else { return }
-                        currentNotes = body.map { .loaded(ReleaseNotes.Summary($0, tag: tag)) } ?? .failed
-                    }
-            }
-            if let url = URL(string: "\(repository)/releases/tag/v\(dogVersion)") {
-                Link("在 GitHub 上查看完整发布说明", destination: url)
-            }
         }
     }
 }
@@ -317,7 +255,6 @@ private struct PGPFinderSetting: View {
 
 private struct MenuPreview: View {
     @ObservedObject var settings: SettingsController
-    @ObservedObject var updates: DogUpdates
     @State private var expanded = false
 
     var body: some View {
@@ -351,8 +288,6 @@ private struct MenuPreview: View {
                     Button { FileTools.choosePGP(.decrypt) } label: { Label("OpenPGP 解密…", systemImage: "lock.open") }
                     Divider()
                     Button { expanded = false } label: { Label("设置…", systemImage: "gearshape") }
-                    Button(action: updates.check) { Label("检查更新…", systemImage: "arrow.triangle.2.circlepath") }
-                        .disabled(!updates.canCheck)
                 }.buttonStyle(.plain).font(.callout).padding(11).frame(width: 158)
                     .modifier(MenuMaterial()).padding(.trailing, 88).padding(.top, 32)
             }

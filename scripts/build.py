@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build a universal Dog DMG, or stage a local app for update.sh."""
+"""Build a universal Dog DMG, or stage a local app for build.sh."""
 import argparse
 from pathlib import Path
 import platform
@@ -110,7 +110,7 @@ def build_app(app, info, architectures, identity):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--no-check", action="store_true", help="跳过版本一致性校验")
-    parser.add_argument("--stage-app", type=Path, help="仅供 update.sh 构建本机应用")
+    parser.add_argument("--stage-app", type=Path, help="仅供 build.sh 构建本机应用")
     args = parser.parse_args()
     version = subprocess.check_output([VERSION, "get"], text=True).strip()
     if not args.no_check:

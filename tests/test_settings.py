@@ -74,7 +74,7 @@ json.dump({"keys": []} if operation == "list" else {"error": "Invalid test input
                 marker = root / trigger
                 subprocess.run([binary, marker], check=True, timeout=10)
                 self.assertEqual(marker.read_text(), "cleaned")
-            # update.sh requests termination from a separate process.
+            # build.sh requests termination from a separate process.
             marker = root / "external"
             with subprocess.Popen([binary, marker]) as worker:
                 try:

@@ -53,11 +53,11 @@ def mock_install_tools(shims):
             action = "stop"
             assert args[0] == "-e" and "NSRunningApplication" in args[1] and "terminate()" in args[1]
             assert 'withBundleIdentifier: "iuxt.dog"' in args[1]
-            assert target == home / "Applications/Dog.app"
+            assert args[2:] == [str(home / "Applications/Dog.app"), str(home / "system/Applications/Dog.app")]
             running.unlink(missing_ok=True)
         elif tool == "open":
             action = "open"
-            assert args == ["-g", str(home / "Applications/Dog.app")]
+            assert args == ["-g", str(home / "system/Applications/Dog.app")]
             assert executable.is_file()
             running.touch(exist_ok=False)
         elif "--verify" in args:
@@ -77,7 +77,7 @@ def mock_install_tools(shims):
                 output.write(marker)
         with (home / "build-calls").open("a") as log:
             print(action, file=log)
-        if os.environ.get("TEST_FAIL") == action:
+        if os.environ.get("TEST_FAIL") in (action, action + target.suffix):
             sys.exit(1)
     ''').lstrip()
     for name in ("security", "swiftc", "swift", "open", "codesign"):
@@ -247,7 +247,8 @@ class MacOSTests(unittest.TestCase):
                                (["--display", "0", "tile-select"], 2), (["tile-select", "extra"], 2)]:
             result = self.run_command([self.program, "window", *args])
             self.assertEqual(result.returncode, expected, result.stderr)
-        self.assertEqual(self.run_command(["bash", "-n", ROOT / "update.sh"]).returncode, 0)
+        for script in ("update.sh", "build.sh"):
+            self.assertEqual(self.run_command(["bash", "-n", ROOT / script]).returncode, 0)
 
     def test_importable_rules_use_send_user_command(self):
         rules = json.loads((ROOT / "Karabiner-Elements.json").read_text())
@@ -321,7 +322,69 @@ class MacOSTests(unittest.TestCase):
                                 *options, bundle], check=True)
             subprocess.run([app / "Contents/MacOS/Host", root], check=True, timeout=15)
 
-    def test_update_restarts_app_and_preserves_rules(self):
+    def test_update_only_syncs_karabiner(self):
+        with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+            directory = Path(directory).resolve()
+            config_path = directory / "karabiner.json"
+            assets = directory / "assets"
+            support = directory / "Library/Application Support/Dog"
+            # Only basic shell tools are available. There is no Dog, compiler or keychain.
+            tools = directory / "tools"
+            tools.mkdir()
+            for name in ("uname", "dirname", "mkdir"):
+                (tools / name).symlink_to("/usr/bin/" + name if name != "mkdir" else "/bin/mkdir")
+            env = dict(HOME=str(directory), PATH=str(tools), DOG_KARABINER_CONFIG=str(config_path),
+                       DOG_KARABINER_ASSETS_DIR=str(assets))
+
+            def update(**overrides):
+                return self.run_command([ROOT / "update.sh"], env=dict(env, **overrides), cwd=directory)
+
+            self.assertIn("找不到 Karabiner", update().stderr)
+            self.assertFalse(assets.exists())
+            source = json.loads((ROOT / "Karabiner-Elements.json").read_text())
+            custom = {"description": "Unrelated", "manipulators": []}
+            config = {"profiles": [
+                {"selected": True, "complex_modifications": {"rules": [custom]}},
+                {"selected": False, "complex_modifications": {"rules": [custom]}}
+            ]}
+            config_path.write_text(json.dumps(config))
+            config_path.chmod(0o600)
+
+            def check_rules(endpoint):
+                installed = json.loads((assets / "dog.json").read_text())
+                for rule in source["rules"]:
+                    for m in rule["manipulators"]:
+                        for event in m.get("to", []):
+                            if "send_user_command" in event:
+                                event["send_user_command"]["endpoint"] = str(endpoint)
+                self.assertEqual(installed, source)
+                updated = json.loads(config_path.read_text())
+                self.assertEqual(updated["profiles"][0]["complex_modifications"]["rules"], [custom] + installed["rules"])
+                self.assertEqual(updated["profiles"][1], config["profiles"][1])
+
+            for iteration in range(2):
+                result = update()
+                self.assertEqual(result.returncode, 0, result.stderr)
+                check_rules(support / "run/commands.sock")
+                self.assertEqual(json.loads(Path(str(config_path) + ".dog.backup").read_text()), config)
+                self.assertEqual(config_path.stat().st_mode & 0o777, 0o600)
+                if iteration:
+                    self.assertIn("配置已经是最新版本", result.stdout)
+            self.assertFalse(support.exists())
+            self.assertFalse((directory / "Applications").exists())
+            self.assertFalse((directory / ".local").exists())
+
+            # A standalone sync uses the socket saved by build.sh, unless explicitly overridden.
+            support.mkdir(parents=True)
+            saved = support / "socket-path"
+            saved.write_text(str(directory / "saved.sock"))
+            self.assertEqual(update().returncode, 0)
+            check_rules(directory / "saved.sock")
+            self.assertEqual(update(DOG_SOCKET=str(directory / "other.sock")).returncode, 0)
+            check_rules(directory / "other.sock")
+            self.assertEqual(saved.read_text(), str(directory / "saved.sock"))
+
+    def test_build_signs_and_restarts_app_without_karabiner(self):
         import plistlib
         import shutil
 
@@ -335,10 +398,10 @@ class MacOSTests(unittest.TestCase):
             # Keep the installer test independent of downloads and real framework signing.
             (repo / "scripts/file_tools.py").write_text("def embed(*args): pass\n")
             (repo / "scripts/sparkle.py").write_text("def embed(contents, identity): pass\n")
-            for name in ("VERSION", "update.sh", "sync_rules.py", "Karabiner-Elements.json", "Info.plist",
+            for name in ("VERSION", "build.sh", "sync_rules.py", "Karabiner-Elements.json", "Info.plist",
                          "THIRD_PARTY_NOTICES.md"):
                 shutil.copy2(ROOT / name, repo)
-            app = directory / "Applications/Dog.app"
+            app = directory / "system/Applications/Dog.app"
             executable = app / "Contents/MacOS/Dog"
             endpoint = directory / "run/commands.sock"
             endpoint.parent.mkdir(mode=0o700)
@@ -355,14 +418,6 @@ class MacOSTests(unittest.TestCase):
             stub = directory / "status-stub"
             shutil.copy(binary, stub)
             config_path = directory / "karabiner.json"
-            source = json.loads((ROOT / "Karabiner-Elements.json").read_text())
-            custom = {"description": "Unrelated", "manipulators": []}
-            config = {"profiles": [
-                {"selected": True, "complex_modifications": {"rules": [custom]}},
-                {"selected": False, "complex_modifications": {"rules": [custom]}}
-            ]}
-            config_path.write_text(json.dumps(config))
-            config_path.chmod(0o600)
             shim_dir = directory / "shims"
             shim_dir.mkdir()
             mock_install_tools(shim_dir)
@@ -377,20 +432,21 @@ class MacOSTests(unittest.TestCase):
             identities = directory / "identities"
             pin = directory / "Library/Application Support/Dog/signing-identity"
             builds = directory / "build-calls"
-            env = dict(os.environ, HOME=str(directory), DOG_BIN_DIR=bin_dir.name,
+            env = dict(os.environ, HOME=str(directory), DOG_APP_DIR=str(app.parent), DOG_BIN_DIR=bin_dir.name,
                        DOG_KARABINER_CONFIG=str(config_path),
                        DOG_KARABINER_ASSETS_DIR=str(directory / "assets"),
                        DOG_SOCKET=str(endpoint), TEST_FINGERPRINT=fingerprint,
                        PATH=str(shim_dir) + os.pathsep + os.environ["PATH"])
             env.pop("MACOS_SIGN_IDENTITY", None)
+            env.pop("MACOS_SIGN_KEYCHAIN", None)
             env.pop("TEST_FAIL", None)
 
-            def update(*args, **overrides):
+            def build(**overrides):
                 builds.write_text("")
-                return self.run_command([repo / "update.sh", *args], env=dict(env, **overrides), cwd=directory)
+                return self.run_command([repo / "build.sh"], env=dict(env, **overrides), cwd=directory)
 
             oversized = "/" + "x" * 92 + "/s"
-            self.assertIn("92", update(DOG_SOCKET=oversized).stderr)
+            self.assertIn("92", build(DOG_SOCKET=oversized).stderr)
             self.assertEqual(builds.read_text(), "")
             # Failed identity selection, signing or shutdown must leave the existing executable intact.
             plugin = ["compile", "sign", "verify"]
@@ -405,7 +461,7 @@ class MacOSTests(unittest.TestCase):
             ]:
                 with self.subTest(failure=failure):
                     identities.write_text("" if failure == "missing" else first + other)
-                    result = update(TEST_FAIL=failure, MACOS_SIGN_IDENTITY=selector) if selector else update()
+                    result = build(TEST_FAIL=failure, MACOS_SIGN_IDENTITY=selector) if selector else build()
                     self.assertNotEqual(result.returncode, 0)
                     self.assertEqual(builds.read_text().splitlines(), expected, result.stderr)
                     self.assertEqual(binary.read_bytes(), stub.read_bytes())
@@ -414,7 +470,7 @@ class MacOSTests(unittest.TestCase):
                     self.assertFalse(pin.exists())
                     self.assertFalse((directory / "app-running").exists())
 
-            for iteration, expected in enumerate([rebuild, ["verify"], rebuild]):
+            for iteration in range(3):
                 # Once pinned, the same certificate must work even when another becomes available.
                 identities.write_text(first if iteration == 0 else first + other)
                 if iteration == 2:
@@ -423,13 +479,12 @@ class MacOSTests(unittest.TestCase):
                     binary = bin_dir / "dog"
                     # Simulate a machine with Command Line Tools only.
                     (shim_dir / "xcrun").symlink_to("/usr/bin/false")
-                result = update("--force") if iteration == 2 else update()
+                result = build()
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertEqual(pin.read_text().strip(), fingerprint)
-                actions = builds.read_text().splitlines()
-                if iteration == 2 and actions[:1] == ["verify"]:
-                    actions.pop(0)  # A forced rebuild may first check the installed app.
-                self.assertEqual(actions, expected + restart)
+                self.assertEqual(builds.read_text().splitlines(), rebuild + restart)
+                self.assertFalse((directory / "assets").exists())
+                self.assertEqual(pin.with_name("socket-path").read_text(), str(endpoint))
                 self.assertTrue(binary.is_symlink())
                 self.assertEqual(binary.resolve(), executable)
                 self.assertEqual(list(executable.parent.iterdir()), [executable])
@@ -463,28 +518,30 @@ class MacOSTests(unittest.TestCase):
                 self.assertEqual(info["DogSocket"], str(endpoint))
                 self.assertEqual(list(bin_dir.iterdir()), [binary])
                 self.assertTrue(os.access(binary, os.X_OK))
-                backup = Path(str(config_path) + ".dog.backup")
-                self.assertEqual(json.loads(backup.read_text()), config)
-                if iteration:
-                    self.assertIn("配置已经是最新版本", result.stdout)
-            updated = json.loads(config_path.read_text())
-            installed = json.loads((directory / "assets/dog.json").read_text())
-            self.assertEqual(updated["profiles"][0]["complex_modifications"]["rules"], [custom] + installed["rules"])
-            self.assertEqual(updated["profiles"][1], config["profiles"][1])
-            self.assertEqual(config_path.stat().st_mode & 0o777, 0o600)
+                if iteration == 0:
+                    self.assertFalse(config_path.exists())
+                    config_path.write_text('{"profiles":[{}]}')
+                self.assertEqual(config_path.read_text(), '{"profiles":[{}]}')
             self.assertTrue((cache / "brightness-toast-42.json").is_file())
             self.assertEqual((directory / "status-calls").read_text().splitlines(), [str(endpoint)] * 3)
             self.assertTrue((directory / "app-running").exists())
             self.assertFalse((directory / "INJECTED").exists())
 
+            # A failed signature check on the main app must leave the old instance running.
+            installed = executable.stat().st_ino
+            self.assertNotEqual(build(TEST_FAIL="verify.app").returncode, 0)
+            self.assertEqual(builds.read_text().splitlines(), rebuild)
+            self.assertTrue((directory / "app-running").exists())
+            self.assertEqual(executable.stat().st_ino, installed)
+
             identities.write_text(other)
-            self.assertNotEqual(update().returncode, 0)
+            self.assertNotEqual(build().returncode, 0)
             self.assertEqual(builds.read_text(), "")
             self.assertEqual(pin.read_text().strip(), fingerprint)
 
             # A different machine with no local pin selects its own unique identity.
             pin.unlink()
-            result = update(TEST_FINGERPRINT=other_fingerprint)
+            result = build(TEST_FINGERPRINT=other_fingerprint)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertEqual(pin.read_text().strip(), other_fingerprint)
             self.assertEqual(builds.read_text().splitlines(), rebuild + restart)
@@ -492,28 +549,22 @@ class MacOSTests(unittest.TestCase):
 
             # Reverting to the default socket must remove the override from the signed app.
             del env["DOG_SOCKET"]
-            result = update(TEST_FINGERPRINT=other_fingerprint)
+            result = build(TEST_FINGERPRINT=other_fingerprint)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertEqual(builds.read_text().splitlines(), rebuild + restart)
             info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
             self.assertNotIn("DogSocket", info)
+            self.assertFalse(pin.with_name("socket-path").exists())
             default_socket = directory / "Library/Application Support/Dog/run/commands.sock"
             self.assertEqual((directory / "status-calls").read_text().splitlines()[-1], str(default_socket))
 
-            # Metadata changes must be included in the signed bundle without --force.
+            # Metadata changes must be included in the signed bundle.
             info["CFBundleDisplayName"] = "Dog Test"
             (repo / "Info.plist").write_bytes(plistlib.dumps(info))
-            result = update(TEST_FINGERPRINT=other_fingerprint)
+            result = build(TEST_FINGERPRINT=other_fingerprint)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertEqual(builds.read_text().splitlines(), rebuild + restart)
             self.assertEqual(plistlib.loads((app / "Contents/Info.plist").read_bytes()), info)
-
-            for rule in source["rules"]:
-                for m in rule["manipulators"]:
-                    for event in m.get("to", []):
-                        if "send_user_command" in event:
-                            event["send_user_command"]["endpoint"] = str(endpoint)
-            self.assertEqual(installed, source)
 
     def test_sync_preserves_relative_config_symlinks(self):
         with tempfile.TemporaryDirectory(dir="/tmp") as directory:
