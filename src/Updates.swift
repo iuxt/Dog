@@ -3,6 +3,16 @@ import AppKit
 import Combine
 import Sparkle
 
+// Sparkle opens the notes pane before asking whether to download its contents.
+// Give scheduled alerts local text so they don't wait indefinitely for a download.
+private final class ScheduledUpdateNotice: SPUDownloadData, @unchecked Sendable {
+    override var url: URL { Bundle.main.bundleURL }
+    override var data: Data {
+        Data("如需查看更新日志，请关闭此窗口，再从「关于 Dog」或菜单栏点「检查更新…」。".utf8)
+    }
+    override var mimeType: String? { "text/plain" }
+}
+
 enum UpdateState {
     enum Stage { case available, downloading, preparing, readyToInstall }
 
@@ -118,9 +128,14 @@ final class DogUpdates: NSObject, ObservableObject, NSMenuItemValidation, SPUUpd
         state = .update(version: item.displayVersionString, stage: .available)
     }
 
-    // Sparkle requests linked notes only after it has found a valid update.
     func updater(_ updater: SPUUpdater, shouldDownloadReleaseNotesForUpdate item: SUAppcastItem) -> Bool {
-        currentCheck == .updates
+        guard case .update(let version, _) = state, version == item.displayVersionString,
+              item.releaseNotesURL != nil else { return false }
+        if currentCheck == .updates { return true }
+        if currentCheck == .updatesInBackground {
+            driver.showUpdateReleaseNotes(with: ScheduledUpdateNotice())
+        }
+        return false
     }
 
     func standardUserDriverShouldShowVersionHistory(for item: SUAppcastItem) -> Bool { false }

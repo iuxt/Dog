@@ -249,19 +249,25 @@ MainActor.assumeIsolated {
     let sender = SPUUpdater(hostBundle: .main, applicationBundle: .main,
                             userDriver: SPUStandardUserDriver(hostBundle: .main, delegate: nil), delegate: nil)
     let item = SUAppcastItem.empty()
+    item.setValue("2.0.0", forKey: "displayVersionString")
+    item.setValue(URL(string: "https://example.com/Dog-2.0.0.md"), forKey: "releaseNotesURL")
     func allowsNotes() -> Bool {
         updates.updater(sender, shouldDownloadReleaseNotesForUpdate: item)
     }
     precondition(menu.item(withTitle: "检查更新…")?.target === updates)
     precondition(!allowsNotes() && !updates.standardUserDriverShouldShowVersionHistory(for: item))
-    for check in [SPUUpdateCheck.updatesInBackground, .updateInformation] {
+    for check in [SPUUpdateCheck.updates, .updatesInBackground, .updateInformation] {
         try! updates.updater(sender, mayPerform: check)
         precondition(!allowsNotes())
+        updates.updater(sender, didFindValidUpdate: item)
+        precondition(updates.state.title == "发现新版本 2.0.0")
+        precondition(allowsNotes() == (check == .updates))
+        precondition(!menu.items.contains { $0.title.contains("更新日志") })
         updates.updater(sender, didFinishUpdateCycleFor: check, error: nil)
+        precondition(!allowsNotes())
     }
     try! updates.updater(sender, mayPerform: .updates)
     guard case .checking = updates.state else { fatalError("missing check") }
-    precondition(allowsNotes())
     updates.updater(sender, didFinishUpdateCycleFor: .updates, error: URLError(.notConnectedToInternet))
     guard case .failed = updates.state, !allowsNotes() else { fatalError("missing failure") }
 
@@ -294,9 +300,13 @@ MainActor.assumeIsolated {
     renderSettings()
     precondition(settingsButton("检查更新…", in: window) == nil)
     settings.showMenuBarIcon = true
-    pressSettingsButton("Dog 菜单", in: window)
     renderSettings()
+    if settingsButton("设置…", in: window) == nil {
+        pressSettingsButton("Dog 菜单", in: window)
+    }
+    waitForUI { settingsButton("设置…", in: window) != nil }
     precondition(settingsButton("检查更新…", in: window) == nil)
+    pressSettingsButton("设置…", in: window)
     settings.page = .archive
     defaults.set(true, forKey: "archiveExcludeFiles")
     renderSettings()
@@ -389,7 +399,6 @@ MainActor.assumeIsolated {
     precondition(settings.page == .about)
     waitForUI { settingsButton("检查更新…", in: window)?.isAccessibilityEnabled?() == true }
     precondition(settingsButton("查看更新日志", in: window) == nil)
-    precondition(!menu.items.contains { $0.title.contains("更新日志") })
     pressSettingsButton("查看声明", in: window)
     waitForUI { window.attachedSheet != nil }
     pressSettingsButton("完成", in: window.attachedSheet!)
