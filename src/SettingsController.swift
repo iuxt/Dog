@@ -10,8 +10,20 @@ protocol LoginItem {
 
 extension SMAppService: LoginItem {}
 
+enum FinderTab: String, CaseIterable {
+    case display = "扩展与显示", menu = "菜单项目", templates = "文件模板"
+}
+
+enum ArchiveTab: String, CaseIterable {
+    case preferences = "压缩偏好", shortcuts = "快捷操作", associations = "文件关联"
+}
+
+enum PGPTab: String, CaseIterable {
+    case keys = "密钥管理", encryption = "加密偏好", associations = "文件关联"
+}
+
 @MainActor
-final class SettingsController: NSObject, NSApplicationDelegate, ObservableObject {
+final class SettingsController: NSObject, NSApplicationDelegate, NSWindowDelegate, ObservableObject {
     static let shared = SettingsController(loginItem: SMAppService.mainApp)
     let updates = DogUpdates()
     let finder: FinderService
@@ -21,8 +33,13 @@ final class SettingsController: NSObject, NSApplicationDelegate, ObservableObjec
     private var openedDocument = false
     private let loginItem: LoginItem
     private var window: NSWindow?
+    private var pendingNavigation: (page: SettingsPage, tab: FinderTab?)?
     private(set) var statusItem: NSStatusItem?
     @Published var page: SettingsPage = .general
+    // Keep each selection with the window when SwiftUI replaces the detail view.
+    @Published var finderTab: FinderTab = .display
+    @Published var archiveTab: ArchiveTab = .preferences
+    @Published var pgpTab: PGPTab = .keys
     @Published private(set) var loginStatus: SMAppService.Status
     @Published private(set) var loginError: String?
     @AppStorage("didConfigureLoginItem") private var didConfigureLoginItem = false
@@ -41,7 +58,7 @@ final class SettingsController: NSObject, NSApplicationDelegate, ObservableObjec
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         installMenu()
-        finder.start { [weak self] in self?.show(.finder) }
+        finder.start { [weak self] in self?.showFinder(.templates) }
         // Register once. Removing Dog in System Settings must survive later launches.
         if !didConfigureLoginItem { setLoginEnabled(true) }
 
@@ -200,12 +217,31 @@ final class SettingsController: NSObject, NSApplicationDelegate, ObservableObjec
     @objc private func openAbout() { show(.about) }
     @objc private func openUpdates() { show(.updates) }
 
-    private func show(_ selection: SettingsPage) {
+    func showFinder(_ tab: FinderTab) {
+        show(.finder, tab: tab)
+    }
+
+    func windowDidEndSheet(_ notification: Notification) {
+        applyPendingNavigation()
+    }
+
+    private func applyPendingNavigation() {
+        guard let destination = pendingNavigation else { return }
+        pendingNavigation = nil
+        if let tab = destination.tab { finderTab = tab }
+        page = destination.page
+    }
+
+    private func show(_ selection: SettingsPage, tab: FinderTab? = nil) {
         refreshLoginStatus()
-        page = selection
+        // Replacing the form would discard its sheet's draft. Keep only the
+        // latest menu or Finder request until the user finishes editing.
+        pendingNavigation = (selection, tab)
+        if window?.attachedSheet == nil { applyPendingNavigation() }
         if window == nil {
             let view = SettingsView(settings: self, updates: updates)
             let panel = NSWindow(contentViewController: NSHostingController(rootView: view))
+            panel.delegate = self
             panel.styleMask = [.titled, .closable, .resizable, .miniaturizable, .fullSizeContentView]
             panel.title = selection.rawValue
             panel.toolbar = NSToolbar(identifier: "DogSettings")

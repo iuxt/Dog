@@ -1,28 +1,35 @@
 import SwiftUI
 
-struct PGPSettings: View {
-    @ObservedObject var manager: PGPKeyManager
+struct PGPEncryptionSettings: View {
     @AppStorage(PGPOutputFormat.preferenceKey) private var format = PGPOutputFormat.defaultFormat
     @AppStorage(PGPOutputFormat.separateFilesKey) private var separately = PGPOutputFormat.defaultSeparately
+
+    var body: some View {
+        Section {
+            Picker("默认输出格式", selection: $format) {
+                ForEach(PGPOutputFormat.allCases, id: \.self) { Text($0.titleKey) }
+            }
+            Toggle(isOn: $separately) {
+                Text("分别加密每个文件")
+                Text("关闭后，多个文件将合并为 ZIP 再加密。")
+            }.accessibilityLabel("分别加密每个文件")
+        } header: {
+            Text("加密输出")
+        } footer: {
+            Text("新打开的加密窗口会使用这里的默认值。")
+        }
+    }
+}
+
+struct PGPKeySettings: View {
+    @ObservedObject var manager: PGPKeyManager
     @State private var generating = false
     @State private var details: PGPKey?
     @State private var deleting: [PGPKey]?
 
     var body: some View {
-        Section("文件操作") {
-            HStack {
-                ForEach(PGPAction.allCases, id: \.self) { action in
-                    Button(action.title) { FileTools.choosePGP(action) }
-                }
-            }
-            Picker("输出格式", selection: $format) {
-                ForEach(PGPOutputFormat.allCases, id: \.self) { Text($0.titleKey) }
-            }
-            Toggle("默认单独加密每个文件", isOn: $separately)
-        }
         let selected = manager.rows.filter { manager.selection.contains($0.id) }
         Section {
-            toolbar(selected)
             if !manager.keys.isEmpty {
                 searchBar
                 keyTable
@@ -32,6 +39,7 @@ struct PGPSettings: View {
             } else if !manager.busy && manager.loadError == nil {
                 Text("尚无密钥。可以直接使用密码加密文件。").foregroundStyle(.secondary)
             }
+            toolbar(selected)
             if let feedback = manager.feedback {
                 Label(feedback, systemImage: "checkmark.circle").foregroundStyle(.secondary)
             }
@@ -41,16 +49,12 @@ struct PGPSettings: View {
             if let error = manager.loadError {
                 Text(error).foregroundStyle(.red).textSelection(.enabled)
             }
-            LabeledContent("密钥环目录") {
-                Text(manager.home.path).font(.callout.monospaced()).lineLimit(1)
-                    .truncationMode(.middle).textSelection(.enabled).help(manager.home.path)
-            }
         } header: {
-            Text("密钥管理")
+            Text("密钥环")
         } footer: {
             Text("请单独备份私钥和口令，导出公钥无法恢复私钥。使用收件人公钥前请核对指纹。")
         }
-        .onAppear { manager.refresh() }
+        .onAppear { manager.refreshOnAppear() }
         .sheet(isPresented: $generating) {
             GenerateKeySheet(home: manager.home) { manager.refresh(selecting: $0) }
         }
@@ -66,17 +70,33 @@ struct PGPSettings: View {
             Text("将从 Dog 密钥环中移除\(target)。" + (secretCount > 0
                  ? "其中包含 \(secretCount) 把私钥。若没有备份，删除后可能无法再解密已有文件。此操作无法撤销。" : ""))
         }
+        Section("存储位置") {
+            let exists = FileManager.default.fileExists(atPath: manager.home.path)
+            HStack {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("密钥环目录")
+                    Text(manager.home.path).font(.callout.monospaced()).foregroundStyle(.secondary)
+                        .lineLimit(1).truncationMode(.middle).textSelection(.enabled).help(manager.home.path)
+                }
+                Spacer()
+                Button("在访达中显示") { NSWorkspace.shared.activateFileViewerSelecting([manager.home]) }
+                    .disabled(!exists).help(exists ? manager.home.path : "生成或导入密钥后创建目录。")
+            }
+        }
     }
 
     private func toolbar(_ selected: [PGPKey]) -> some View {
         HStack {
-            Button("生成密钥对…") { generating = true }
             Button("导入…") { FileTools.choose("导入公钥或私钥", perform: manager.importFiles) }
+            Button("生成密钥对…") { generating = true }.buttonStyle(.borderedProminent)
             Spacer()
-            Button("详情…") { details = selected.first }.disabled(selected.count != 1)
-            Button("导出公钥…") { export(selected) }.disabled(selected.isEmpty)
-            Button(role: .destructive) { deleting = selected } label: { Image(systemName: "trash") }
-                .disabled(selected.isEmpty).help("删除所选密钥").accessibilityLabel("删除所选密钥")
+            if !manager.keys.isEmpty {
+                Button("详情…") { details = selected.first }.disabled(selected.count != 1)
+                Button { export(selected) } label: { Image(systemName: "square.and.arrow.up") }
+                    .disabled(selected.isEmpty).help("导出公钥…").accessibilityLabel("导出公钥…")
+                Button(role: .destructive) { deleting = selected } label: { Image(systemName: "trash") }
+                    .disabled(selected.isEmpty).help("删除所选密钥").accessibilityLabel("删除所选密钥")
+            }
             if manager.busy {
                 ProgressView().controlSize(.small).frame(width: 36).accessibilityLabel("正在处理密钥")
             } else {

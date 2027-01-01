@@ -13,6 +13,17 @@ func pgpKeyManagement(root: URL, publicKeyFile: URL, fingerprint: String) async 
     precondition(!manager.busy && manager.feedback != nil && manager.loadError == nil)
     precondition(manager.problem?.contains(document.lastPathComponent) == true)
     precondition(manager.rows.map(\.id) == [fingerprint])
+
+    // Returning to the keys tab must show changes on disk and the last import result.
+    let feedback = manager.feedback
+    let failures = manager.problem
+    try await PGPService.deleteKeys([fingerprint], home: home)
+    manager.refreshOnAppear()
+    await manager.task?.value
+    precondition(manager.rows.isEmpty && manager.loadError == nil)
+    precondition(manager.feedback == feedback && manager.problem == failures)
+
+    try await PGPService.importKeys(from: publicKeyFile, home: home)
     manager.refresh()
     await manager.task?.value
     precondition(manager.problem == nil && manager.loadError == nil && manager.feedback == nil)
@@ -63,7 +74,8 @@ func pgpKeyManagement(root: URL, publicKeyFile: URL, fingerprint: String) async 
         fatalError("accepted a public key as an encrypted message")
     } catch PGPError.failed {}
     let decrypted = try await PGPService.decrypt(encrypted, passphrase: passphrase, home: home)
-    precondition(decrypted.report.signatures.first?.status == "valid")
+    precondition(decrypted.report.signatures.first?.status == "valid",
+                 "Unexpected signature status \(decrypted.report.signatures.map(\.status)) — \(decrypted.diagnostics)")
     try checkData(decrypted.output!, contents)
     let unknown = try await PGPService.decrypt(encrypted, passphrase: "temporary", home: root.appendingPathComponent("empty"))
     precondition(unknown.report.signatures.first?.status == "unknownSigner")

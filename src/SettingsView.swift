@@ -48,13 +48,15 @@ struct SettingsView: View {
         case loading, loaded(ReleaseNotes.Summary), failed
     }
     @State private var currentNotes = NotesLoad.loading
+    @State private var showingNotices = false
+    @State private var columns: NavigationSplitViewVisibility = .all
 
     private func logo(_ size: CGFloat) -> some View {
         Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: size, height: size)
     }
 
     var body: some View {
-        NavigationSplitView {
+        NavigationSplitView(columnVisibility: $columns) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 10) {
                     logo(58)
@@ -71,28 +73,86 @@ struct SettingsView: View {
                 }.listStyle(.sidebar)
             }.navigationSplitViewColumnWidth(min: 190, ideal: 212, max: 265)
         } detail: {
-            Form {
+            Group {
                 switch settings.page {
-                case .finder: FinderSettings(service: settings.finder)
-                case .archive:
-                    ArchiveSettings(service: settings.finder)
-                    FileAssociations(model: settings.archiveAssociations)
-                case .pgp:
-                    PGPSettings(manager: settings.pgpKeys)
-                    Section("访达右键菜单") {
-                        FinderActionToggle(service: settings.finder, action: .pgp)
+                case .finder:
+                    toolPage($settings.finderTab) {
+                        switch settings.finderTab {
+                        case .display: FinderDisplaySettings(service: settings.finder)
+                        case .menu:
+                            FinderMenuSettings(service: settings.finder) { settings.finderTab = .templates }
+                        case .templates: FinderTemplateSettings(service: settings.finder)
+                        }
                     }
-                    FileAssociations(model: settings.pgpAssociations)
-                case .general: general
-                case .updates: softwareUpdates
-                case .about: about
+                case .archive:
+                    toolPage($settings.archiveTab) {
+                        switch settings.archiveTab {
+                        case .preferences: ArchivePreferences()
+                        case .shortcuts:
+                            ArchiveShortcuts(service: settings.finder) { settings.showFinder(.menu) }
+                        case .associations: FileAssociations(model: settings.archiveAssociations)
+                        }
+                    }
+                case .pgp:
+                    toolPage($settings.pgpTab) {
+                        switch settings.pgpTab {
+                        case .keys: PGPKeySettings(manager: settings.pgpKeys)
+                        case .encryption:
+                            PGPEncryptionSettings()
+                            PGPFinderSetting(service: settings.finder) { settings.showFinder(.menu) }
+                        case .associations: FileAssociations(model: settings.pgpAssociations)
+                        }
+                    }
+                case .general: Form { general }
+                case .updates: Form { softwareUpdates }
+                case .about: Form { about }
                 }
             }
             .formStyle(.grouped).toggleStyle(.switch)
             .navigationTitle(settings.page.rawValue)
-            .id(settings.page)
+            .toolbar {
+                ToolbarItem(placement: .navigation) {
+                    Button {
+                        columns = columns == .detailOnly ? .all : .detailOnly
+                    } label: {
+                        Label("切换侧边栏", systemImage: "sidebar.left")
+                    }.help("切换侧边栏")
+                }
+                if settings.page == .archive || settings.page == .pgp {
+                    ToolbarItem(placement: .primaryAction) {
+                        Menu {
+                            if settings.page == .archive {
+                                Button("打开压缩包…") { FileTools.chooseArchive(.browse) }
+                                Button("压缩文件或文件夹…") { FileTools.chooseArchive(.compress) }
+                                Button("自动解压…") { FileTools.chooseArchive(.autoExtract) }
+                                Button("解压到同名文件夹…") { FileTools.chooseArchive(.extract) }
+                            } else {
+                                ForEach(PGPAction.allCases, id: \.self) { action in
+                                    Button(action.title) { FileTools.choosePGP(action) }
+                                }
+                            }
+                        } label: {
+                            Label("文件操作", systemImage: "folder").labelStyle(.titleAndIcon)
+                        }
+                    }
+                }
+            }
         }
         .frame(minWidth: 740, minHeight: 565)
+    }
+
+    // Keep the picker outside the scrolling form. Each tab starts at its own top.
+    private func toolPage<T: CaseIterable & RawRepresentable & Hashable>(
+        _ selection: Binding<T>, @ViewBuilder content: () -> some View
+    ) -> some View where T.RawValue == String, T.AllCases: RandomAccessCollection {
+        VStack(spacing: 0) {
+            Picker(settings.page.rawValue, selection: selection) {
+                ForEach(T.allCases, id: \.self) { tab in Text(tab.rawValue).tag(tab) }
+            }
+            .pickerStyle(.segmented).labelsHidden()
+            .frame(maxWidth: 330).padding(.horizontal).padding(.top, 12)
+            Form { content() }.id(selection.wrappedValue)
+        }
     }
 
     @ViewBuilder private var general: some View {
@@ -122,19 +182,14 @@ struct SettingsView: View {
                      : "Dog 仍在后台运行。从「应用程序」打开 Dog 可返回设置。")
             }.accessibilityLabel("在菜单栏显示 Dog")
         }
-        Section("软件更新") { status }
     }
 
     private var status: some View {
         HStack(spacing: 12) {
             if case .checking = updates.state {
                 ProgressView().controlSize(.small)
-            } else if settings.page == .updates {
-                logo(48)
-            } else if case .noUpdate = updates.state {
-                Image(systemName: "checkmark.circle").font(.title2).foregroundStyle(.green)
             } else {
-                Image(systemName: "arrow.triangle.2.circlepath").font(.title2).foregroundStyle(.blue)
+                logo(48)
             }
             VStack(alignment: .leading, spacing: 3) {
                 Text(updates.started ? updates.state.title : "更新服务不可用").fontWeight(.medium)
@@ -167,10 +222,7 @@ struct SettingsView: View {
                 Text("下载完成后，在退出 Dog 时安装。")
             }.accessibilityLabel("自动下载并安装").disabled(!updates.automatic)
         }.disabled(!updates.started)
-        Section("版本记录") {
-            LabeledContent("当前版本", value: dogVersion)
-            Button("查看更新日志") { settings.page = .about }
-        }
+        installedReleaseNotes
     }
 
     @ViewBuilder private func notes(_ summary: ReleaseNotes.Summary) -> some View {
@@ -187,7 +239,36 @@ struct SettingsView: View {
             Text("版本 " + dogVersion).foregroundStyle(.secondary)
             Text("macOS 轻量工具集").foregroundStyle(.secondary)
         }.frame(maxWidth: .infinity).padding(.vertical, 8)
-        Button("软件更新…") { settings.page = .updates }
+        LabeledContent {
+            Button("查看更新日志") { settings.page = .updates }
+        } label: {
+            Label("软件更新", systemImage: "arrow.triangle.2.circlepath")
+        }
+        LabeledContent {
+            Button("查看声明") { showingNotices = true }
+        } label: {
+            Label("开源许可", systemImage: "book")
+        }
+        .sheet(isPresented: $showingNotices) {
+            VStack(alignment: .leading, spacing: 16) {
+                Text("第三方软件声明").font(.headline)
+                ScrollView {
+                    if let url = Bundle.main.url(forResource: "THIRD_PARTY_NOTICES", withExtension: "md"),
+                       let text = try? String(contentsOf: url, encoding: .utf8) {
+                        Text(verbatim: text).textSelection(.enabled)
+                    } else {
+                        Text("无法读取第三方软件声明。")
+                    }
+                }
+                HStack {
+                    Spacer()
+                    Button("完成") { showingNotices = false }.keyboardShortcut(.defaultAction)
+                }
+            }.padding(20).frame(width: 530, height: 420)
+        }
+    }
+
+    private var installedReleaseNotes: some View {
         Section(dogVersion + " 更新日志") {
             switch currentNotes {
             case .loaded(let summary):
@@ -214,10 +295,30 @@ struct SettingsView: View {
     }
 }
 
+private struct PGPFinderSetting: View {
+    @ObservedObject var service: FinderService
+    let manageMenu: () -> Void
+
+    var body: some View {
+        Section("访达右键菜单") {
+            LabeledContent {
+                Button("管理菜单项目…", action: manageMenu)
+            } label: {
+                Text("OpenPGP")
+                if service.configurationLoaded {
+                    Text(service.config.disabled.contains(.pgp) ? "已关闭" : "已启用")
+                } else {
+                    Text("菜单配置未载入")
+                }
+            }
+        }
+    }
+}
+
 private struct MenuPreview: View {
     @ObservedObject var settings: SettingsController
     @ObservedObject var updates: DogUpdates
-    @State private var expanded = true
+    @State private var expanded = false
 
     var body: some View {
         ZStack(alignment: .topTrailing) {

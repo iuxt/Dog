@@ -50,21 +50,42 @@ if CommandLine.arguments.count == 2 {
     }
 }
 @MainActor
-func archiveOutline(_ view: NSView) -> ArchiveOutline? {
-    if let outline = view as? ArchiveOutline { return outline }
+func firstSubview<T: NSView>(_ type: T.Type, in view: NSView) -> T? {
+    if let match = view as? T { return match }
     for child in view.subviews {
-        if let outline = archiveOutline(child) { return outline }
+        if let match = firstSubview(type, in: child) { return match }
     }
     return nil
 }
 
+// SwiftUI exposes buttons as virtual accessibility nodes.
 @MainActor
-func waitForUI(_ condition: () -> Bool) {
+func settingsButton(_ title: String, in window: NSWindow) -> AnyObject? {
+    func find(_ element: AnyObject) -> AnyObject? {
+        if element.accessibilityRole?() == .button,
+           element.accessibilityTitle?() == title || element.accessibilityLabel?() == title { return element }
+        for child in element.accessibilityChildren?() ?? [] {
+            if let button = find(child as AnyObject) { return button }
+        }
+        return nil
+    }
+    return find(window)
+}
+
+@MainActor
+func waitForUI(file: StaticString = #file, line: UInt = #line, _ condition: () -> Bool) {
     let deadline = Date().addingTimeInterval(4)
     while !condition(), deadline > Date() {
         RunLoop.main.run(until: Date().addingTimeInterval(0.02))
     }
-    precondition(condition(), "timed out waiting for file tool")
+    precondition(condition(), "timed out waiting for UI", file: file, line: line)
+}
+
+@MainActor
+func pressSettingsButton(_ title: String, in window: NSWindow, file: StaticString = #file, line: UInt = #line) {
+    waitForUI(file: file, line: line) { settingsButton(title, in: window)?.isAccessibilityEnabled?() == true }
+    precondition(settingsButton(title, in: window)?.accessibilityPerformPress?() == true,
+                 "could not press \(title)", file: file, line: line)
 }
 
 let defaults = UserDefaults.standard
@@ -73,6 +94,10 @@ defaults.set(Date(), forKey: "SULastCheckTime")
 MainActor.assumeIsolated {
     let app = NSApplication.shared
     app.setActivationPolicy(.accessory)
+    // Ask SwiftUI to build this process's accessibility tree without an external AX client.
+    if app.responds(to: NSSelectorFromString("setAccessibilityEnhancedUserInterface:")) {
+        app.setValue(true, forKey: "accessibilityEnhancedUserInterface")
+    }
     let login = TestLoginItem()
     let temp = URL(fileURLWithPath: "/tmp", isDirectory: true).appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: temp) }
@@ -178,8 +203,8 @@ MainActor.assumeIsolated {
     let decryptors = app.windows.filter { $0.title == "OpenPGP 解密" }
     precondition(browsers.count == 1 && decryptors.count == 1)
     let browser = browsers[0]
-    waitForUI { archiveOutline(browser.contentView!)?.model.entries.count == 3 }
-    let outline = archiveOutline(browser.contentView!)!
+    waitForUI { firstSubview(ArchiveOutline.self, in: browser.contentView!)?.model.entries.count == 3 }
+    let outline = firstSubview(ArchiveOutline.self, in: browser.contentView!)!
     outline.model.search = "hello"
     waitForUI { outline.numberOfRows == 1 }
     outline.selectRowIndexes([0], byExtendingSelection: false)
@@ -263,23 +288,105 @@ MainActor.assumeIsolated {
     precondition(settings.page == .general)
     let window = app.windows.first { $0.isVisible && $0.styleMask.contains(.closable) }!
     precondition(SettingsPage.tools == [.finder, .archive, .pgp])
-    for page in [SettingsPage.archive, .pgp] {
-        settings.page = page
-        RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+    precondition(SettingsPage.primary == [.general, .updates, .about])
+    precondition(FinderTab.allCases.map(\.rawValue) == ["扩展与显示", "菜单项目", "文件模板"])
+    precondition(ArchiveTab.allCases.map(\.rawValue) == ["压缩偏好", "快捷操作", "文件关联"])
+    precondition(PGPTab.allCases.map(\.rawValue) == ["密钥管理", "加密偏好", "文件关联"])
+    precondition(settings.finderTab == .display && settings.archiveTab == .preferences && settings.pgpTab == .keys)
+    func renderSettings() {
+        RunLoop.main.run(until: Date().addingTimeInterval(0.15))
         window.contentView?.layoutSubtreeIfNeeded()
-        precondition(settings.page == page)
+        precondition(window.isVisible && window.attachedSheet == nil)
     }
+    settings.page = .archive
+    defaults.set(true, forKey: "archiveExcludeFiles")
+    renderSettings()
+
+    // Outside navigation must wait for the user to save or cancel the sheet.
+    @MainActor func enterRule(_ draft: String) -> NSWindow {
+        pressSettingsButton("添加规则", in: window)
+        waitForUI { window.attachedSheet?.contentView != nil }
+        let sheet = window.attachedSheet!
+        waitForUI { firstSubview(NSTextView.self, in: sheet.contentView!) != nil }
+        let editor = firstSubview(NSTextView.self, in: sheet.contentView!)!
+        editor.insertText(draft, replacementRange: NSRange(location: 0, length: 0))
+        precondition(editor.string == draft)
+        return sheet
+    }
+    let adding = enterRule("*.dog-test\ndraft/*.txt\n*.dog-test")
+    settings.showFinder(.templates)
+    precondition(settings.page == .archive && settings.finderTab == .display && window.attachedSheet === adding)
+    pressSettingsButton("添加", in: adding)
+    waitForUI { window.attachedSheet == nil && settings.page == .finder && settings.finderTab == .templates }
+    let savedRules = ArchiveCompressionSettings.load(from: defaults).exclusionPatterns
+    precondition(savedRules == [".DS_Store", "__MACOSX", "*.dog-test", "draft/*.txt"])
+
+    settings.page = .archive
+    let cancelling = enterRule("*.discard")
+    settings.showFinder(.menu)
+    settings.openSettings()
+    precondition(settings.page == .archive && settings.finderTab == .templates && window.attachedSheet === cancelling)
+    pressSettingsButton("取消", in: cancelling)
+    waitForUI { window.attachedSheet == nil && settings.page == .general }
+    precondition(settings.finderTab == .templates)
+    precondition(ArchiveCompressionSettings.load(from: defaults).exclusionPatterns == savedRules)
+
+    settings.page = .archive
+    settings.archiveTab = .shortcuts
+    renderSettings()
+    precondition(settings.archiveAssociations.associated == nil)
+    settings.archiveTab = .associations
+    waitForUI { settings.archiveAssociations.associated != nil }
+    precondition(settings.pgpAssociations.associated == nil)
+
+    settings.page = .pgp
+    renderSettings()
+    // An import can finish while another tab is visible. Returning to the
+    // key list must keep the result until the user explicitly refreshes it.
+    let keys = settings.pgpKeys
+    waitForUI { !keys.busy }
+    let invalidKey = temp.appendingPathComponent("not-a-key.txt")
+    try! Data("ordinary document".utf8).write(to: invalidKey)
+    keys.importFiles([invalidKey])
+    settings.pgpTab = .encryption
+    renderSettings()
+    waitForUI { !keys.busy }
+    let failure = keys.problem
+    precondition(failure?.contains(invalidKey.lastPathComponent) == true && keys.loadError == nil)
+    settings.pgpTab = .keys
+    renderSettings()
+    waitForUI { !keys.busy }
+    precondition(keys.problem == failure && keys.loadError == nil)
+    pressSettingsButton("刷新密钥", in: window)
+    waitForUI { !keys.busy && keys.problem == nil }
+    precondition(keys.loadError == nil)
+    settings.pgpTab = .associations
+    waitForUI { settings.pgpAssociations.associated != nil }
+    settings.pgpTab = .encryption
+    renderSettings()
+
     settings.page = .finder
-    RunLoop.main.run(until: Date().addingTimeInterval(0.25))
-    window.contentView?.layoutSubtreeIfNeeded()
-    precondition(settings.page == .finder)
-    settings.finder.showTemplates = true
-    RunLoop.main.run(until: Date().addingTimeInterval(0.5))
-    guard window.attachedSheet != nil else { fatalError("template manager did not open") }
-    settings.finder.showTemplates = false
-    RunLoop.main.run(until: Date().addingTimeInterval(0.5))
+    renderSettings()
+    settings.showFinder(.menu)
+    renderSettings()
+    precondition(settings.page == .finder && settings.finderTab == .menu)
+    settings.page = .archive
+    renderSettings()
+    precondition(settings.archiveTab == .associations)
+    settings.page = .pgp
+    renderSettings()
+    precondition(settings.pgpTab == .encryption)
+    // The Finder extension must land on the templates page even if the window was closed.
+    window.close()
+    let target = FinderTarget(selection: false, selected: [], container: temp)!
+    let host = try! FinderChannel.designatedRequirement(at: Bundle.main.executableURL!)
+    try! FinderChannel.submit(.init(operation: .manage, target: target), location: location, host: host)
+    waitForUI { window.isVisible && settingsButton("新建模板…", in: window)?.isAccessibilityEnabled?() == true }
     precondition(window.attachedSheet == nil)
+    precondition(settings.page == .finder && settings.finderTab == .templates)
+    precondition(Bundle.main.url(forResource: "THIRD_PARTY_NOTICES", withExtension: "md") != nil)
     settings.page = .about
+    renderSettings()
     window.close()
     _ = settings.applicationShouldHandleReopen(app, hasVisibleWindows: false)
     precondition(window.isVisible && settings.page == .general)

@@ -28,8 +28,20 @@ class SettingsTests(unittest.TestCase):
             resources = contents / "Resources"
             binary.parent.mkdir(parents=True)
             resources.mkdir()
+            # Simulate a failed import followed by a successful key listing without
+            # letting any of the test windows access a real keyring.
+            pgp = contents / "Helpers/dog-pgp"
+            pgp.parent.mkdir()
+            pgp.write_text("""#!/usr/bin/env python3
+import json, sys
+operation = json.load(sys.stdin)["operation"]
+json.dump({"keys": []} if operation == "list" else {"error": "Invalid test input"}, sys.stdout)
+""")
+            pgp.chmod(0o755)
+            subprocess.run(["codesign", "--force", "--sign", "-", pgp], check=True)
             for name in ("AppIcon.icns", "Lake.svg", "DogMenuTemplate.svg"):
                 shutil.copy(ROOT / "Resources" / name, resources)
+            shutil.copy(ROOT / "THIRD_PARTY_NOTICES.md", resources)
             info = plistlib.loads((ROOT / "Info.plist").read_bytes())
             info["CFBundleIdentifier"] = f"iuxt.dog.settings-test.{uuid.uuid4()}"
             info["CFBundleDisplayName"] = info["CFBundleName"] = "DogSettingsTest"
@@ -51,6 +63,10 @@ class SettingsTests(unittest.TestCase):
                 *sorted((ROOT / "src/PGP").glob("*.swift")),
                 ROOT / "tests/settings/main.swift", "-o", binary,
             ], check=True)
+            # Let the signed test executable act as both peers of the Finder socket.
+            plugin = contents / "PlugIns/DogFinder.appex"
+            plugin.parent.mkdir()
+            plugin.symlink_to("../MacOS/Dog")
             subprocess.run(["codesign", "--force", "--sign", "-", app], check=True)
             result = subprocess.run([binary], check=True, timeout=30, text=True, stdout=subprocess.PIPE)
             self.assertIn("Settings tests passed", result.stdout)

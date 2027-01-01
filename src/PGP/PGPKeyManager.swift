@@ -35,6 +35,10 @@ final class PGPKeyManager: ObservableObject {
         selection.formIntersection(rows.map(\.id))
     }
 
+    func refreshOnAppear() {
+        run(reload: false) { await self.reloadKeys() }
+    }
+
     func refresh(selecting fingerprint: String? = nil) {
         run(reload: false) {
             await self.reloadKeys()
@@ -96,8 +100,7 @@ final class PGPKeyManager: ObservableObject {
         }
     }
 
-    // Reloading after an import must preserve any per-file failures. Only an
-    // explicit refresh replaces the outcome of the previous operation.
+    // Automatic reloads, including tab switches, preserve per-file import failures.
     private func reloadKeys() async {
         do {
             keys = try await PGPService.keys(home: home)

@@ -21,7 +21,6 @@ final class FinderService: ObservableObject {
     @Published private(set) var config = FinderConfiguration()
     @Published private(set) var enabled = false
     @Published private(set) var issue: String?
-    @Published var showTemplates = false
 
     init(location: FinderLocation = .current) { self.location = location }
 
@@ -109,7 +108,6 @@ final class FinderService: ObservableObject {
             FileTools.pgp(operation, urls: urls)
         case .manage:
             manage()
-            showTemplates = true
         case .create(let id):
             guard let template = config.templates.first(where: { $0.id == id }) else { return }
             let url = try await Task.detached(priority: .userInitiated) { [location] in

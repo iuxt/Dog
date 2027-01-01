@@ -94,33 +94,38 @@ struct FileAssociations: View {
             if let associated = model.associated {
                 ForEach(model.formats) { format in
                     HStack {
-                        Text(format.id)
+                        Label(format.id, systemImage: model.formats.count == 1 ? "lock.doc" : "doc.zipper")
                         Spacer()
                         if associated.contains(format.id) {
                             Label("已关联", systemImage: "checkmark.circle").foregroundStyle(.secondary)
                         } else if model.formats.count == 1 {
                             Button("设为默认打开方式") { model.associate([format.id]) }
+                                .buttonStyle(.borderedProminent)
                         } else {
                             Toggle(format.id, isOn: Binding(
                                 get: { model.selected.contains(format.id) },
                                 set: { if $0 { model.selected.insert(format.id) } else { model.selected.remove(format.id) } }
-                            )).labelsHidden().toggleStyle(.checkbox).accessibilityLabel(format.id)
+                            )).labelsHidden().toggleStyle(.checkbox)
                         }
                     }
-                }
-                if model.formats.count > 1 && associated.count < model.formats.count {
-                    Button("关联所选格式") { model.associate(model.selected) }.disabled(model.selected.isEmpty)
                 }
             }
             if model.saving || model.associated == nil { ProgressView().controlSize(.small) }
             if let failure = model.failure { Text(failure).foregroundStyle(.red).textSelection(.enabled) }
         } header: {
-            Text("文件关联")
+            Text("使用 Dog 打开")
         } footer: {
             Text("将 Dog 设为默认打开方式后，双击文件即可打开。要更换应用，在访达中选择文件，点按「显示简介 → 打开方式 → 全部更改」。")
         }
         .disabled(model.saving)
         .task(id: active) { await model.refresh() }
+        if let associated = model.associated, model.formats.count > 1 && associated.count < model.formats.count {
+            HStack {
+                Spacer()
+                Button("关联所选格式") { model.associate(model.selected) }
+                    .buttonStyle(.borderedProminent).disabled(model.saving || model.selected.isEmpty)
+            }
+        }
     }
 }
 #endif
