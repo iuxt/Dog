@@ -29,7 +29,8 @@ final class ArchiveBrowserModel: ObservableObject {
     @Published private(set) var folderCount = 0
     @Published private(set) var archiveSize: Int64 = 0
     @Published var filter: ArchiveEntryFilter = .all { didSet { updateVisibleEntries() } }
-    @Published var search = "" { didSet { updateVisibleEntries() } }
+    // Moving focus into the rename sheet can commit the unchanged search field.
+    @Published var search = "" { didSet { if search != oldValue { updateVisibleEntries() } } }
     @Published var sortOrder = [ArchiveEntrySortComparator()] {
         didSet { if sortOrder != oldValue { updateVisibleEntries() } }
     }
@@ -55,6 +56,11 @@ final class ArchiveBrowserModel: ObservableObject {
     private var dragTasks: [UUID: Task<Void, Never>] = [:]
 
     @Published private var index = ArchiveBrowserIndex()
+    // Published with the index. Refresh just the visible metadata cells when
+    // the ZIP inspection finishes, preserving the outline and its selection.
+    private(set) var metadataRevision = 0
+    func entryWithMetadata(_ entry: ArchiveEntry) -> ArchiveEntry { index[entry.id] ?? entry }
+
     private var searchTask: Task<Void, Never>?
     private var password: String?
     private var task: Task<Void, Never>?
@@ -88,7 +94,14 @@ final class ArchiveBrowserModel: ObservableObject {
     private var editor: ArchiveEditor?
     private var listedStamp: PreviewStamp?
     private var editTask: Task<Void, Never>?
-    @Published private(set) var editing = false
+    enum EditPhase { case checking, writing }
+    @Published private(set) var editPhase: EditPhase?
+    var editing: Bool { editPhase != nil }
+    @Published var dialog: ArchiveItemDialog?
+    var pendingOverwrite: ArchiveOverwriteRequest? {
+        if case .overwrite(let request) = dialog { return request }
+        return nil
+    }
     @Published var actionNotice: String?
     var busy: Bool { loading || editing || extracting || dragExtracting || verifying }
     var canEdit: Bool { !closed && !busy && editor != nil && error == nil && !needsPassword }
@@ -224,6 +237,7 @@ final class ArchiveBrowserModel: ObservableObject {
 
     func load(password: String? = nil, selecting path: String? = nil) {
         guard !closed, !editing, !verifying, !extracting, !dragExtracting else { return }
+        dialog = nil
         task?.cancel()
         inspectionTask?.cancel()
         checkingEditability = false
@@ -292,13 +306,17 @@ final class ArchiveBrowserModel: ObservableObject {
         inspectionTask = FileToolTasks.shared.start { [weak self, url, index] in
             let inspection = await ArchiveEditor.inspect(url, listed: listed, stamp: stamp, encoding: .automatic)
             guard let self, !Task.isCancelled else { return }
-            let updated = url.pathExtension.lowercased() == "zip"
-                ? try? await index.applyingMetadata(inspection.entries) : index
+            let isZIP = url.pathExtension.lowercased() == "zip"
+            let updated = isZIP ? try? await index.applyingMetadata(inspection.entries) : index
             let current = try? await Self.sourceStamp(url)
             guard !Task.isCancelled else { return }
             defer { checkingEditability = false }
             guard let updated, current?.file == stamp else { return }
-            self.index = updated
+            if isZIP {
+                metadataRevision += 1
+                self.index = updated
+                if sortOrder.first?.field == .packed { updateVisibleEntries() }
+            }
             editor = inspection.editor
         }
     }
@@ -382,30 +400,13 @@ final class ArchiveBrowserModel: ObservableObject {
         }
     }
 
-    // Finder can update extended attributes (and ctime) without writing any
-    // archive bytes. Use the write generation for previews where available.
-    // Editing and deletion still require the full, unchanged fingerprint.
-    private struct PreviewStamp: Sendable {
-        let file: ArchiveEditor.Stamp
-        let generation: Data?
-
-        func matches(_ current: Self) -> Bool {
-            guard let generation, let other = current.generation else { return file == current.file }
-            return generation == other && file.id == current.file.id && file.size == current.file.size
-                && file.modifiedSeconds == current.file.modifiedSeconds
-                && file.modifiedNanoseconds == current.file.modifiedNanoseconds
-        }
-    }
+    private typealias PreviewStamp = FileDeletionSnapshot.ContentStamp
 
     // Even a metadata lookup can block on a network volume. Check cancellation
     // back on the main actor before publishing anything for this selection.
     private nonisolated static func sourceStamp(_ url: URL) async throws -> PreviewStamp {
         try Task.checkCancellation()
-        let file = try ArchiveEditor.Stamp(url)
-        // URL caches resource values, including a previously read generation.
-        let fresh = URL(fileURLWithPath: url.path, isDirectory: false)
-        let values = try? fresh.resourceValues(forKeys: [.generationIdentifierKey])
-        return PreviewStamp(file: file, generation: values?.generationIdentifier as? Data)
+        return PreviewStamp(url, file: try ArchiveEditor.Stamp(url))
     }
 
     private func checkSource(_ stamp: PreviewStamp) async throws {
@@ -563,6 +564,7 @@ final class ArchiveBrowserModel: ObservableObject {
     func close() {
         guard !closed else { return }
         closed = true
+        dialog = nil
         editTask?.cancel()
         inspectionTask?.cancel()
         checkingEditability = false
@@ -575,33 +577,55 @@ final class ArchiveBrowserModel: ObservableObject {
 }
 
 extension ArchiveBrowserModel {
-    func hasRenameConflict(_ entry: ArchiveEntry, name: String) -> Bool {
-        // The filtered outline may hide an existing sibling. Check the full directory on submit.
-        let target = name.lowercased()
-        if entry.parent.isEmpty, editor?.isHiddenMetadataDirectory(name) == true { return true }
-        return index.children[entry.parent]?.contains {
-            $0.id != entry.id && $0.name.lowercased() == target
-        } == true
+    func edit(_ change: ArchiveEditor.Change, backup: Bool = false) {
+        guard pendingOverwrite == nil else { return }
+        performEdit(change, backup: backup, confirmed: nil)
     }
 
-    func edit(_ change: ArchiveEditor.Change, backup: Bool = false) {
+    func confirmOverwrite(_ request: ArchiveOverwriteRequest, backup: Bool) {
+        guard canEdit, pendingOverwrite?.id == request.id else { return }
+        dialog = nil
+        performEdit(request.change, backup: backup, confirmed: request)
+    }
+
+    private func performEdit(_ change: ArchiveEditor.Change, backup: Bool, confirmed: ArchiveOverwriteRequest?) {
         guard canEdit, let editor else { return }
-        editing = true
+        let renaming = if case .rename = dialog { true } else { false }
+        switch change {
+        case .add, .rename: editPhase = confirmed == nil ? .checking : .writing
+        case .replace, .delete: editPhase = .writing
+        }
         clearActionResult()
         actionNotice = nil
         editTask = FileToolTasks.shared.start { [self] in
             do {
-                try await editor.apply(change, backup: backup)
+                if editPhase == .checking {
+                    let request = try await ArchiveOverwriteRequest.prepare(change, in: index, editor: editor)
+                    try Task.checkCancellation()
+                    // Cancelling the rename sheet during a large directory scan cancels the edit too.
+                    if renaming && dialog == nil { editPhase = nil; return }
+                    if let request {
+                        editPhase = nil
+                        dialog = .overwrite(request)
+                        return
+                    }
+                    editPhase = .writing
+                    if renaming { dialog = nil }
+                }
+                try await editor.apply(change, backup: backup,
+                                       overwriting: confirmed?.conflicts.map(\.original) ?? [],
+                                       confirmedSources: confirmed?.confirmedSources ?? [:])
                 guard !closed else { return }
-                editing = false
+                editPhase = nil
                 if case .rename(let item, let name) = change {
                     load(password: password, selecting: item.parent.isEmpty ? name : item.parent + "/" + name)
                 } else {
                     reload()
                 }
             } catch {
-                editing = false
+                editPhase = nil
                 guard !closed, !Task.isCancelled else { return }
+                if renaming { dialog = nil }
                 extractionError = error.localizedDescription
                 if selectedEntry != nil && preview == nil { showPreview() }
             }

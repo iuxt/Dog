@@ -5,12 +5,9 @@ struct ArchiveBrowserWindow: View {
     @StateObject private var model: ArchiveBrowserModel
     let openArchive: (URL) -> Void
     let close: () -> Void
-    @State private var dialog: ArchiveItemDialog?
-    @State private var showsModifiedDate = false
-    @State private var showsKind = false
-    @State private var showsCreatedDate = false
+    @State private var fields: Set<ArchiveEntrySortComparator.Field> = [.name, .modified, .kind, .size]
     @State private var expanded = false
-    @State private var listFraction: CGFloat = 0.36
+    @State private var listFraction: CGFloat?
     @GestureState private var dragWidth: CGFloat = 0
     @State private var mediaDetails: (id: UUID, text: String)?
     @State private var password: String?
@@ -46,7 +43,9 @@ struct ArchiveBrowserWindow: View {
             model.close()
         }
         .quickLookPreview(Binding(get: { model.quickLookURL }, set: { if $0 == nil { model.dismissQuickLook() } }))
-        .sheet(item: $dialog) { ArchiveItemSheet(model: model, dialog: $0) }
+        .sheet(isPresented: Binding(get: { model.dialog != nil }, set: { if !$0 { model.dialog = nil } })) {
+            ArchiveItemSheet(model: model)
+        }
     }
 
     // Keep the divider position independent of panel visibility. In particular, enlarging a
@@ -55,7 +54,9 @@ struct ArchiveBrowserWindow: View {
         GeometryReader { geometry in
             let width = max(1, geometry.size.width)
             let clamp: (CGFloat) -> CGFloat = { min(max(0, width - 311), max(280, $0)).rounded() }
-            let initialWidth = clamp(width * listFraction)
+            // Leave room for the preview controls on a small window until
+            // the user explicitly chooses a different split.
+            let initialWidth = clamp(listFraction.map { width * $0 } ?? min(width * 0.58, width - 440))
             let listWidth = clamp(initialWidth + dragWidth)
             let divided = model.showsPreview && !expanded
             HStack(spacing: 0) {
@@ -173,9 +174,19 @@ struct ArchiveBrowserWindow: View {
             }
             if ArchiveFormat.suffix(for: model.url) == "zip" { encodingPicker }
             Divider()
-            Toggle("显示修改时间", isOn: $showsModifiedDate)
-            Toggle("显示种类", isOn: $showsKind)
-            Toggle("显示创建时间", isOn: $showsCreatedDate)
+            Section("显示字段") {
+                ForEach(ArchiveEntrySortComparator.Field.allCases, id: \.self) { field in
+                    Toggle(field.title, isOn: Binding(get: { fields.contains(field) }, set: { visible in
+                        if visible {
+                            fields.insert(field)
+                        } else {
+                            fields.remove(field)
+                            if model.sortOrder.first?.field == field { model.sortOrder = [.init()] }
+                        }
+                    }))
+                    .disabled(field == .name)
+                }
+            }
         } label: {
             Label("更多操作", systemImage: "ellipsis.circle").labelStyle(.iconOnly)
                 .font(.system(size: 16)).frame(width: 30, height: 30).contentShape(Circle())
@@ -193,8 +204,7 @@ struct ArchiveBrowserWindow: View {
     }
 
     private var contents: some View {
-        ArchiveOutlineView(model: model, dialog: $dialog, showsModifiedDate: showsModifiedDate,
-                           showsKind: showsKind, showsCreatedDate: showsCreatedDate,
+        ArchiveOutlineView(model: model, fields: fields,
                            chooseDestination: chooseDestination, extractAll: extractAll, isCollapsed: expanded)
             .background(chrome)
             .overlay {
@@ -246,10 +256,10 @@ struct ArchiveBrowserWindow: View {
             VStack(spacing: 10) {
                 if model.selectedIDs.count > 1 {
                     Label("已选 \(model.selectedIDs.count) 项", systemImage: "doc.on.doc")
-                    Button("显示简介") { dialog = .info(model.selectedEntries) }
+                    Button("显示简介") { model.dialog = .info(model.selectedEntries) }
                 } else if model.selectedEntry?.isDirectory == true {
                     Image(systemName: "folder.fill").font(.system(size: 52)).foregroundStyle(.blue.gradient)
-                    Button("显示简介") { dialog = .info(model.selectedEntries) }
+                    Button("显示简介") { model.dialog = .info(model.selectedEntries) }
                 } else {
                     Image(systemName: "doc.text.magnifyingglass").font(.system(size: 36)).accessibilityHidden(true)
                     Text("选择一个文件以预览")
@@ -329,7 +339,8 @@ struct ArchiveBrowserWindow: View {
     }
 
     private var activity: String? {
-        if model.editing { return "正在更新压缩包…" }
+        if model.editPhase == .checking { return "正在检查同名项目…" }
+        if model.editPhase == .writing { return "正在更新压缩包…" }
         if model.loading { return "正在读取压缩包…" }
         if model.verifying { return "正在校验…" }
         if model.extracting || model.dragExtracting { return "正在解压…" }

@@ -59,7 +59,7 @@ extension ArchiveOutline {
                 menu.addItem(ArchiveMenuItem("在所在文件夹中显示") { model.resetFilters() })
             }
         }
-        menu.addItem(ArchiveMenuItem("显示简介", key: "i") { view.dialog = .info(entries) })
+        menu.addItem(ArchiveMenuItem("显示简介", key: "i") { model.dialog = .info(entries) })
         menu.addItem(.separator())
         menu.addItem(ArchiveMenuItem("复制", key: "c", enabled: canExtract) { model.copyFiles() })
         menu.addItem(ArchiveMenuItem("复制名称") { Self.copyText(entries.map(\.name)) })
@@ -68,14 +68,14 @@ extension ArchiveOutline {
         })
         menu.addItem(.separator())
         if entries.count == 1 {
-            menu.addItem(ArchiveMenuItem("重命名…", enabled: model.canEdit) { view.dialog = .rename(first) })
+            menu.addItem(ArchiveMenuItem("重命名…", enabled: model.canEdit) { model.dialog = .rename(first) })
             if !first.isDirectory {
                 menu.addItem(ArchiveMenuItem("替换文件…", enabled: model.canEdit) {
                     let panel = NSOpenPanel()
                     panel.title = "选择替换文件"
                     guard panel.runModal() == .OK, let file = panel.url, model.canEdit,
                           first == model.selectedEntry else { return }
-                    view.dialog = .replace(first, file)
+                    model.dialog = .replace(first, file)
                 })
             }
             menu.addItem(ArchiveMenuItem("添加文件…", enabled: model.canEdit) {
@@ -83,7 +83,7 @@ extension ArchiveOutline {
             })
         }
         menu.addItem(ArchiveMenuItem("从压缩包中删除…", key: "\u{8}", enabled: model.canEdit) {
-            view.dialog = .delete(entries)
+            model.dialog = .delete(entries)
         })
         if !model.canEdit && ready {
             let item = NSMenuItem(title: model.checkingEditability ? "正在检查能否编辑…" : "压缩包只读", action: nil, keyEquivalent: "")

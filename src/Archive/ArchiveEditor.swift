@@ -14,7 +14,7 @@ struct ArchiveEditor: Sendable {
     }
 
     enum Failure: LocalizedError {
-        case readOnly, changed, invalidName, conflict, verification, invalidSource, unsupportedResourceFork
+        case readOnly, changed, invalidName, conflict, verification, invalidSource, sourceChanged, unsupportedResourceFork
 
         var errorDescription: String? {
             switch self {
@@ -24,6 +24,7 @@ struct ArchiveEditor: Sendable {
             case .conflict: "压缩包中已有同名项目。"
             case .verification: "未能校验修改后的压缩包，已保留原文件。"
             case .invalidSource: "请选择普通文件或文件夹，不能包含链接或当前压缩包。"
+            case .sourceChanged: "复制期间源文件已变化，请重试。原压缩包未改变。"
             case .unsupportedResourceFork: "编辑 ZIP 或 7Z 时无法保留所选文件的 Mac 资源分支，已停止操作，原压缩包未改变。"
             }
         }
@@ -129,7 +130,8 @@ struct ArchiveEditor: Sendable {
             && (allowLineBreaks || !name.contains(where: \.isNewline))
     }
 
-    func apply(_ change: Change, backup: Bool, progress: ArchiveProgress = ArchiveProgress()) async throws {
+    func apply(_ change: Change, backup: Bool, overwriting: [ArchiveEntry] = [],
+               confirmedSources: [URL: ImportSource] = [:], progress: ArchiveProgress = ArchiveProgress()) async throws {
         try await withTaskCancellationHandler {
             try Task.checkCancellation()
             let fm = FileManager.default
@@ -145,15 +147,20 @@ struct ArchiveEditor: Sendable {
             let tree = try ArchiveEntry.directoryEntries(original)
             var expected = Dictionary(uniqueKeysWithValues: original.map { ($0.path, $0) })
             let all = Dictionary(uniqueKeysWithValues: tree.map { ($0.normalizedPath, $0) })
-            var names = Set(all.keys.map { $0.lowercased() })
+            let names = Set(all.keys.map { $0.lowercased() })
             func require(_ item: ArchiveEntry) throws -> ArchiveEntry {
                 guard let entry = all[item.normalizedPath], entry.isDirectory == item.isDirectory else { throw Failure.changed }
+                guard !hasMacMetadata || !Self.isMetadata(entry.path) else { throw Failure.conflict }
                 return entry
             }
             func relatedPaths(_ entry: ArchiveEntry) -> [String] {
                 guard hasMacMetadata else { return [entry.path] }
-                let candidates = [entry.path, Self.sidecar(entry.path), "__MACOSX/" + entry.path]
-                return candidates.compactMap { all[$0]?.path }
+                // The mirror of “._name” can also be the sidecar of a sibling
+                // named “name”. Only claim a sidecar file or a mirrored folder.
+                var paths = [entry.path]
+                if let sidecar = all[Self.sidecar(entry.path)], !sidecar.isDirectory { paths.append(sidecar.path) }
+                if entry.isDirectory, let mirror = all["__MACOSX/" + entry.path], mirror.isDirectory { paths.append(mirror.path) }
+                return paths
             }
             func run(_ command: String, _ paths: [String]) throws {
                 try Task.checkCancellation()
@@ -180,17 +187,33 @@ struct ArchiveEditor: Sendable {
             }
             let inputs = work.appendingPathComponent("input", isDirectory: true)
             try fm.createDirectory(at: inputs, withIntermediateDirectories: false)
-            switch change {
-            case .delete(let selection):
+            func remove(_ selection: [ArchiveEntry]) throws {
                 let targets = try selection.flatMap { relatedPaths(try require($0)) }.compactMap { all[$0] }
                 let plan = try ArchiveEntry.selection(targets, in: original)
                 for entry in plan.entries { expected[entry.normalizedPath] = nil }
                 try run("d", plan.roots.map(\.normalizedPath))
+            }
+            // Delete only the exact roots confirmed for this archive. Duplicate
+            // inputs must never authorize replacing one another.
+            func removeConflicts(at paths: [String]) throws {
+                let requested = Set(paths.map { $0.lowercased() })
+                var conflicts = names.intersection(requested)
+                guard requested.count == paths.count, conflicts.count == overwriting.count else { throw Failure.conflict }
+                for item in overwriting {
+                    guard all[item.normalizedPath]?.isDirectory == item.isDirectory,
+                          conflicts.remove(item.normalizedPath.lowercased()) != nil else { throw Failure.conflict }
+                }
+                if !overwriting.isEmpty { try remove(overwriting) }
+            }
+            switch change {
+            case .delete(let selection):
+                guard overwriting.isEmpty else { throw Failure.conflict }
+                try remove(selection)
             case .rename(let item, let name):
                 guard Self.validName(name) else { throw Failure.invalidName }
                 let from = try require(item)
                 let path = from.parent.isEmpty ? name : from.parent + "/" + name
-                guard path.lowercased() == from.path.lowercased() || !names.contains(path.lowercased()) else { throw Failure.conflict }
+                try removeConflicts(at: path.lowercased() == from.path.lowercased() ? [] : [path])
                 var pairs = [String]()
                 for source in relatedPaths(from) {
                     let target = source == from.path ? path :
@@ -203,6 +226,7 @@ struct ArchiveEditor: Sendable {
                 }
                 try run("rn", pairs)
             case .replace(let item, let source):
+                guard overwriting.isEmpty else { throw Failure.conflict }
                 let target = try require(item)
                 guard !target.isDirectory, try Stamp(source).isRegularFile else { throw Failure.invalidSource }
                 let path = target.path.decomposedStringWithCanonicalMapping
@@ -214,14 +238,17 @@ struct ArchiveEditor: Sendable {
                 try run("a", [path])
             case .add(let urls, let folder):
                 guard folder.isEmpty || all[folder]?.isDirectory == true else { throw Failure.changed }
-                var paths = [String]()
-                for source in urls {
+                guard !hasMacMetadata || !Self.isMetadata(folder) else { throw Failure.conflict }
+                let paths = try urls.map { source in
                     let name = source.lastPathComponent
                     guard Self.validName(name, allowLineBreaks: true) else { throw Failure.invalidName }
-                    let path = (folder.isEmpty ? name : folder + "/" + name).decomposedStringWithCanonicalMapping
-                    guard names.insert(path.lowercased()).inserted else { throw Failure.conflict }
-                    try stage(source, as: path, in: inputs, expected: &expected)
-                    paths.append(path)
+                    return (folder.isEmpty ? name : folder + "/" + name).decomposedStringWithCanonicalMapping
+                }
+                try removeConflicts(at: paths)
+                for (source, path) in zip(urls, paths) {
+                    let confirmed = confirmedSources[source]
+                    if !confirmedSources.isEmpty, confirmed == nil, names.contains(path.lowercased()) { throw Failure.sourceChanged }
+                    try stage(source, as: path, in: inputs, expected: &expected, confirmed: confirmed)
                 }
                 try run("a", paths)
             }
@@ -250,20 +277,60 @@ struct ArchiveEditor: Sendable {
         } onCancel: { progress.cancel() }
     }
 
-    private func stage(_ source: URL, as path: String, in directory: URL, expected: inout [String: ArchiveEntry]) throws {
-        let fm = FileManager.default
-        let snapshot = try FileDeletionSnapshot([source], maximumCount: 100_000, maximumPathBytes: 32 * 1_024 * 1_024)
-        guard snapshot.nodes.values.allSatisfy({ ($0.isRegularFile || $0.isDirectory) && $0.id != stamp.id }) else {
-            throw Failure.invalidSource
+    struct ImportSource: Sendable {
+        let snapshot: FileDeletionSnapshot
+        private let selectedFile: FileDeletionSnapshot.ContentStamp?
+
+        init(_ source: URL, archive: Stamp) throws {
+            snapshot = try FileDeletionSnapshot([source], maximumCount: 100_000, maximumPathBytes: 32 * 1_024 * 1_024)
+            guard snapshot.nodes.values.allSatisfy({ ($0.isRegularFile || $0.isDirectory) && $0.id != archive.id }) else {
+                throw Failure.invalidSource
+            }
+            // Only a directly selected regular file can tolerate Finder's metadata
+            // updates. Keep the full snapshot check for every node of a folder.
+            selectedFile = snapshot.nodes[source].flatMap { $0.isRegularFile ? .init(source, file: $0) : nil }
+            guard try snapshot.hasNoResourceForks() else { throw Failure.unsupportedResourceFork }
         }
-        guard try snapshot.hasNoResourceForks() else { throw Failure.unsupportedResourceFork }
+
+        func verifyUnchanged(stagedCopy: URL? = nil) throws {
+            for (url, info) in snapshot.nodes {
+                try Task.checkCancellation()
+                let current = try Stamp(url)
+                if current == info { continue }
+                guard let selectedFile, current.mode == info.mode, current.links == info.links,
+                      selectedFile.matches(.init(url, file: current)) else { throw Failure.sourceChanged }
+                // Resource forks are extended attributes too, and cannot be discarded.
+                guard try snapshot.hasNoResourceForks() else { throw Failure.unsupportedResourceFork }
+                // A path swapped out and restored during copy can also change only ctime.
+                if let stagedCopy {
+                    guard try Stamp(stagedCopy).isRegularFile,
+                          FileManager.default.contentsEqual(atPath: url.path, andPath: stagedCopy.path) else {
+                        throw Failure.sourceChanged
+                    }
+                }
+            }
+        }
+    }
+
+    private func stage(_ source: URL, as path: String, in directory: URL, expected: inout [String: ArchiveEntry],
+                       confirmed: ImportSource? = nil) throws {
+        let fm = FileManager.default
+        let input = try confirmed ?? ImportSource(source, archive: stamp)
+        if let confirmed {
+            // Verify the snapshot shown to the user before traversing the source,
+            // then check that same snapshot again after copying.
+            guard confirmed.snapshot.sources == [source],
+                  !confirmed.snapshot.nodes.values.contains(where: { $0.id == stamp.id }) else { throw Failure.invalidSource }
+            try confirmed.verifyUnchanged()
+        }
         let target = directory.appendingPathComponent(path)
         try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
         try fm.copyItem(at: source, to: target)
-        for (url, info) in snapshot.nodes {
+        try input.verifyUnchanged(stagedCopy: target)
+        for (url, info) in input.snapshot.nodes {
             try Task.checkCancellation()
             let name = path + url.path.dropFirst(source.path.count)
-            guard try Stamp(url) == info, !name.contains("\\") else { throw Failure.invalidSource }
+            guard !name.contains("\\") else { throw Failure.invalidName }
             if self.url.pathExtension.lowercased() != "7z" && name.contains(where: \.isNewline) {
                 throw ArchiveReadError.unrepresentableName
             }

@@ -54,6 +54,13 @@ func testArchiveMetadata(_ root: URL) async throws {
     let inspection = await ArchiveEditor.inspect(hidden, listed: visible, stamp: try ArchiveEditor.Stamp(hidden), encoding: .automatic)
     precondition(inspection.editor?.isHiddenMetadataDirectory("__macosx") == true)
     precondition(inspection.editor?.isHiddenMetadataDirectory("normal") == false)
+    let hiddenData = try Data(contentsOf: hidden)
+    do {
+        let reserved = ArchiveEntry(path: "__MACOSX", size: 0, isDirectory: true)
+        try await inspection.editor!.apply(.add([metadata], to: ""), backup: false, overwriting: [reserved])
+        fatalError("overwrote hidden Finder metadata")
+    } catch ArchiveEditor.Failure.conflict {}
+    try checkData(hidden, hiddenData)
     for operation in [ArchiveOperation.zip, .sevenZip] {
         let archive = try await ArchiveService.perform(.init(operation: operation, urls: [old]))
         let original = try Data(contentsOf: archive)
@@ -65,11 +72,80 @@ func testArchiveMetadata(_ root: URL) async throws {
             } catch ArchiveEditor.Failure.unsupportedResourceFork {}
             try checkData(archive, original)
         }
+        if operation == .zip { try await testDroppedFile(in: work, archive: archive) }
     }
+    try await testArchiveOverwrite(in: work)
     try await testLiteralNames(in: work)
 }
 
-private func editableArchive(_ archive: URL) async throws -> (ArchiveEditor, [ArchiveEntry]) {
+@MainActor
+private func testDroppedFile(in work: URL, archive: URL) async throws {
+    let fm = FileManager.default
+    let stamp = try ArchiveEditor.Stamp(archive)
+    let source = work.appendingPathComponent("拖入.txt")
+    let original = Data("hello".utf8)
+    try original.write(to: source)
+    let date = Date(timeIntervalSince1970: 1_730_000_000)
+    try fm.setAttributes([.modificationDate: date], ofItemAtPath: source.path)
+    let link = work.appendingPathComponent("link")
+    try fm.createSymbolicLink(at: link, withDestinationURL: source)
+    for invalid in [link, archive] {
+        do {
+            _ = try ArchiveEditor.ImportSource(invalid, archive: stamp)
+            fatalError("accepted a symlink or the archive itself")
+        } catch ArchiveEditor.Failure.invalidSource {}
+    }
+
+    // Simulate Finder updating metadata between the two staging checks.
+    let input = try ArchiveEditor.ImportSource(source, archive: stamp)
+    let copy = work.appendingPathComponent("staged.txt")
+    try fm.copyItem(at: source, to: copy)
+    if try source.resourceValues(forKeys: [.generationIdentifierKey]).generationIdentifier != nil {
+        var marker: UInt8 = 1
+        precondition(setxattr(source.path, "user.dog.metadata", &marker, 1, 0, 0) == 0)
+        let current = try ArchiveEditor.Stamp(source)
+        precondition(input.snapshot.nodes[source] != current)
+        try input.verifyUnchanged(stagedCopy: copy)
+        try Data("other".utf8).write(to: copy)
+        do {
+            try input.verifyUnchanged(stagedCopy: copy)
+            fatalError("accepted a different copy after a metadata update")
+        } catch ArchiveEditor.Failure.sourceChanged {}
+    }
+
+    // The drop handler must work without a key window or active selection.
+    let model = ArchiveBrowserModel(url: archive)
+    defer { model.close() }
+    model.load()
+    try await waitForBrowser { !model.busy && !model.checkingEditability }
+    model.addDroppedFiles([source], to: "")
+    try await waitForBrowser { !model.busy && !model.checkingEditability }
+    guard model.extractionError == nil, let entry = model.entries.first(where: { $0.name == source.lastPathComponent })
+        else { fatalError("dropped file was not added") }
+    let added = try await ArchiveBrowserService.preview(archive, entry: entry)
+    precondition(added == original)
+    try checkData(source, original)
+
+    // Preserve the inode, length and modification time while changing the bytes.
+    let file = try FileHandle(forWritingTo: source)
+    try file.write(contentsOf: Data("other".utf8))
+    try file.close()
+    try fm.setAttributes([.modificationDate: date], ofItemAtPath: source.path)
+    try Data("other".utf8).write(to: copy)
+    do {
+        try input.verifyUnchanged(stagedCopy: copy)
+        fatalError("accepted a rewritten drop source")
+    } catch ArchiveEditor.Failure.sourceChanged {}
+
+    let updated = try ArchiveEditor.ImportSource(source, archive: stamp)
+    try original.write(to: source.appendingPathComponent("..namedfork/rsrc"))
+    do {
+        try updated.verifyUnchanged(stagedCopy: copy)
+        fatalError("accepted a newly added resource fork")
+    } catch ArchiveEditor.Failure.unsupportedResourceFork, ArchiveEditor.Failure.sourceChanged {}
+}
+
+func editableArchive(_ archive: URL) async throws -> (ArchiveEditor, [ArchiveEntry]) {
     let list = try await ArchiveReader.list(archive)
     let inspection = await ArchiveEditor.inspect(archive, listed: list, stamp: try ArchiveEditor.Stamp(archive), encoding: .automatic)
     guard let editor = inspection.editor else { fatalError("unexpected read-only archive") }

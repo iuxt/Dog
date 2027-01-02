@@ -90,6 +90,7 @@ func testArchiveBrowser(in root: URL) async throws {
             fatalError("accepted unsafe selection")
         } catch ArchiveReadError.extractionUnavailable {}
     }
+    try await testOverwriteFlow(in: work)
     try await testBrowserIndex()
     try await testLegacyZIP(in: work)
     let leftovers = try fm.contentsOfDirectory(atPath: work.path)
@@ -180,10 +181,23 @@ private func testFilteredRename(_ url: URL) async throws {
     model.selection = original.id
     precondition(model.selectedEntry?.packedSize != nil)
     // A sibling hidden by search still occupies its name, regardless of case.
-    precondition(model.hasRenameConflict(original, name: "NOTES [1]*.TXT"))
-    precondition(!model.hasRenameConflict(original, name: original.name.uppercased()))
-    precondition(!model.hasRenameConflict(original, name: original.parent))
-    model.edit(.rename(original, "notes 10.txt"))
+    let before = try Data(contentsOf: url)
+    model.dialog = .rename(original)
+    model.edit(.rename(original, "NOTES [1]*.TXT"))
+    try await waitForBrowser { !model.busy }
+    guard let request = model.pendingOverwrite else { fatalError("missing rename confirmation") }
+    precondition(request.conflicts.map { $0.original.name } == ["notes [1]*.txt"])
+    precondition(request.conflicts[0].incoming.name == original.name)
+    model.dialog = nil
+    model.confirmOverwrite(request, backup: false)
+    precondition(!model.busy && model.selectedEntry?.name == original.name)
+    try checkData(url, before)
+    // Case-only changes of the source do not overwrite a sibling.
+    model.edit(.rename(original, original.name.uppercased()))
+    try await waitForBrowser { !model.busy && !model.checkingEditability }
+    precondition(model.pendingOverwrite == nil && model.selectedEntry?.name == original.name.uppercased())
+    let renamed = model.selectedEntry!
+    model.edit(.rename(renamed, "notes 10.txt"))
     try await waitForBrowser { !model.busy && !model.checkingEditability && !model.previewing }
     precondition(model.selectedEntry?.name == "notes 10.txt" && model.preview != nil)
     model.edit(.rename(model.selectedEntry!, "other.txt"))
@@ -192,6 +206,71 @@ private func testFilteredRename(_ url: URL) async throws {
     precondition(model.outline.roots.isEmpty && model.selectedIDs.isEmpty && model.preview == nil)
     model.resetFilters()
     precondition(model.selectedEntries.isEmpty)
+}
+
+@MainActor
+private func testOverwriteFlow(in work: URL) async throws {
+    let fm = FileManager.default
+    let folder = work.appendingPathComponent("项目", isDirectory: true)
+    let attachments = folder.appendingPathComponent("附件", isDirectory: true)
+    let quote = folder.appendingPathComponent("报价.txt")
+    let draft = folder.appendingPathComponent("草稿.txt")
+    try fm.createDirectory(at: attachments, withIntermediateDirectories: true)
+    let old = Data("旧内容".utf8), updated = Data("修订后的内容".utf8)
+    try old.write(to: quote)
+    try old.write(to: attachments.appendingPathComponent("旧.txt"))
+    let archive = try await ArchiveService.perform(.init(operation: .zip, urls: [folder]))
+    let bytes = try Data(contentsOf: archive)
+    let backup = work.appendingPathComponent("项目 (备份).zip")
+    try updated.write(to: quote)
+    try old.write(to: draft)
+    try fm.removeItem(at: attachments.appendingPathComponent("旧.txt"))
+    try updated.write(to: attachments.appendingPathComponent("新.txt"))
+
+    let model = ArchiveBrowserModel(url: archive)
+    defer { model.close() }
+    model.showsPreview = false
+    model.load()
+    try await waitForBrowser { !model.busy && !model.checkingEditability }
+    model.addDroppedFiles([quote], to: "项目")
+    try await waitForBrowser { !model.busy }
+    guard let single = model.pendingOverwrite, let file = single.conflicts.first else { fatalError("missing drop confirmation") }
+    precondition(file.original.size == old.count && file.incoming.size == updated.count && file.incoming.modifiedDate != nil)
+    precondition(model.extractionError == nil && !fm.fileExists(atPath: backup.path))
+    try checkData(archive, bytes)
+    model.dialog = nil
+
+    let batch = [attachments, quote, draft]
+    model.addDroppedFiles(batch, to: "项目")
+    try await waitForBrowser { !model.busy }
+    guard let request = model.pendingOverwrite else { fatalError("missing batch confirmation") }
+    precondition(request.addedCount == 1 && request.conflicts.count == 2)
+    let directory = request.conflicts.first { $0.original.isDirectory }!
+    precondition(directory.originalFiles == 1 && directory.incomingFiles == 1 && directory.removedFiles == 1)
+    precondition(directory.original.size == old.count && directory.incoming.size == updated.count)
+    // A cancelled, stale confirmation cannot authorize a subsequent batch.
+    model.confirmOverwrite(single, backup: true)
+    precondition(model.pendingOverwrite?.id == request.id && !model.busy)
+    model.dialog = nil
+    try checkData(archive, bytes)
+    precondition(!fm.fileExists(atPath: backup.path))
+
+    model.addDroppedFiles(batch, to: "项目")
+    try await waitForBrowser { !model.busy }
+    model.confirmOverwrite(model.pendingOverwrite!, backup: true)
+    try await waitForBrowser { !model.busy && !model.checkingEditability }
+    precondition(model.pendingOverwrite == nil && model.extractionError == nil)
+    try checkData(backup, bytes)
+    precondition(Set(model.entries.filter { !$0.isDirectory }.map(\.name)) == ["报价.txt", "草稿.txt", "新.txt"])
+    let source = model.entries.first { $0.name == "草稿.txt" }!
+    model.selection = source.id
+    model.dialog = .rename(source)
+    model.edit(.rename(source, "报价.txt"))
+    try await waitForBrowser { !model.busy }
+    model.confirmOverwrite(model.pendingOverwrite!, backup: false)
+    try await waitForBrowser { !model.busy && !model.checkingEditability }
+    precondition(model.selectedEntry?.name == "报价.txt" && model.selectedEntry?.size == Int64(old.count))
+    precondition(!model.entries.contains { $0.name == "草稿.txt" } && model.extractionError == nil)
 }
 
 @MainActor
@@ -318,6 +397,7 @@ private func testArchiveEdit(_ url: URL, source: URL) async throws {
 }
 
 private func testBrowserIndex() async throws {
+    try await testMetadataSorting()
     // Cross search chunk boundaries, with repeated sizes and implicit parents.
     let listed = (1...8_200).reversed().map {
         ArchiveEntry(path: "目录/Café-\($0).txt", size: Int64($0 % 2), isDirectory: false)
@@ -351,4 +431,35 @@ private func testBrowserIndex() async throws {
         _ = try ArchiveReader.parseSevenZipListing("Path = a\nSize = 1\nSize = 2")
         fatalError("accepted duplicate fields")
     } catch ArchiveReadError.invalidListing {}
+}
+
+private func testMetadataSorting() async throws {
+    let listed = ["a", "b.png", "c.txt", "d.TXT"].map {
+        ArchiveEntry(path: "目录/" + $0, size: 128, isDirectory: false)
+    }
+    let index = try await ArchiveBrowserIndex.build(listed)
+    var inspected = listed
+    inspected[1].packedSize = 90
+    inspected[2].packedSize = 0
+    inspected[3].packedSize = 0
+    let updated = try await index.applyingMetadata(inspected)
+    precondition(inspected[0].kindDescription == "文件")
+    precondition(inspected[2].kindDescription == inspected[3].kindDescription)
+    for direction in [SortOrder.forward, .reverse] {
+        // Both paths need to use the delayed ZIP sizes. Keep ties in natural
+        // order and sort unavailable sizes after all known sizes, including zero.
+        let packed = ArchiveEntrySortComparator(field: .packed, order: direction)
+        let tree = try await updated.outline(folder: "", query: "", filter: .all, sortOrder: [packed])
+        let flat = try await updated.outline(folder: "", query: "目录", filter: .files, sortOrder: [packed])
+        let expected = (direction == .forward ? [2, 3, 1, 0] : [1, 2, 3, 0]).map { inspected[$0] }
+        precondition(tree.children["目录"] == expected && flat.roots == expected)
+
+        let kind = ArchiveEntrySortComparator(field: .kind, order: direction)
+        let kinds = try await updated.outline(folder: "", query: "目录", filter: .all, sortOrder: [kind])
+        let names = inspected.sorted {
+            $0.kindDescription.localizedStandardCompare($1.kindDescription)
+                == (direction == .forward ? .orderedAscending : .orderedDescending)
+        }
+        precondition(kinds.roots.first?.isDirectory == true && kinds.roots.dropFirst().elementsEqual(names))
+    }
 }

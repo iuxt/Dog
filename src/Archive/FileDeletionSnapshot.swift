@@ -56,6 +56,28 @@ struct FileDeletionSnapshot: Sendable {
         }
     }
 
+    // Finder can update extended attributes (and ctime) without writing file
+    // data. Only use this comparison for reads, never for deletion or publication.
+    struct ContentStamp: Sendable {
+        let file: Fingerprint
+        private let generation: Data?
+
+        init(_ url: URL, file: Fingerprint) {
+            self.file = file
+            // URL caches resource values, including a previously read generation.
+            let fresh = URL(fileURLWithPath: url.path, isDirectory: false)
+            let values = try? fresh.resourceValues(forKeys: [.generationIdentifierKey])
+            generation = values?.generationIdentifier as? Data
+        }
+
+        func matches(_ current: Self) -> Bool {
+            guard let generation, let other = current.generation else { return file == current.file }
+            return generation == other && file.id == current.file.id && file.size == current.file.size
+                && file.modifiedSeconds == current.file.modifiedSeconds
+                && file.modifiedNanoseconds == current.file.modifiedNanoseconds
+        }
+    }
+
     let sources: [URL]
     let nodes: [URL: Fingerprint]
     private let pathBytes: Int

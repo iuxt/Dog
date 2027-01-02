@@ -49,22 +49,13 @@ struct ArchiveItemSummary: Sendable {
     }
 }
 
-enum ArchiveItemDialog: Identifiable {
+enum ArchiveItemDialog {
     case info([ArchiveEntry]), delete([ArchiveEntry]), rename(ArchiveEntry), replace(ArchiveEntry, URL)
-
-    var id: String {
-        switch self {
-        case .info: "info"
-        case .delete: "delete"
-        case .rename: "rename"
-        case .replace: "replace"
-        }
-    }
+    case overwrite(ArchiveOverwriteRequest)
 }
 
 struct ArchiveItemSheet: View {
     @ObservedObject var model: ArchiveBrowserModel
-    let dialog: ArchiveItemDialog
     @Environment(\.dismiss) private var dismiss
     @State private var summary: ArchiveItemSummary?
     @State private var name = ""
@@ -74,7 +65,10 @@ struct ArchiveItemSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            switch dialog {
+            switch model.dialog {
+            case nil: EmptyView()
+            case .overwrite(let request):
+                ArchiveOverwriteSheet(model: model, request: request)
             case .info(let items):
                 info(items)
             case .delete(let items):
@@ -95,6 +89,7 @@ struct ArchiveItemSheet: View {
                     Text(verbatim: entry.normalizedPath).foregroundStyle(.secondary)
                         .lineLimit(3).truncationMode(.middle).help(entry.normalizedPath)
                     TextField("名称", text: $name).focused($renameFocused)
+                        .disabled(model.editing)
                         .modifier(ToolFieldStyle(invalid: renameError != nil))
                         .accessibilityHint(renameError ?? "")
                         .onAppear { name = entry.name; renameFocused = true }
@@ -107,15 +102,9 @@ struct ArchiveItemSheet: View {
                 .modifier(ToolGlassGroup())
                 HStack(spacing: 10) {
                     Spacer()
-                    Button("取消") { dismiss() }.keyboardShortcut(.cancelAction).modifier(ToolGlassButton())
+                    Button("取消") { model.dialog = nil }.keyboardShortcut(.cancelAction).modifier(ToolGlassButton())
                     Button("重命名") {
-                        if model.hasRenameConflict(entry, name: name) {
-                            renameError = ArchiveEditor.Failure.conflict.localizedDescription
-                            renameFocused = true
-                            return
-                        }
                         model.edit(.rename(entry, name))
-                        dismiss()
                     }
                     .disabled(!model.canEdit || renameError != nil || name == entry.name)
                     .keyboardShortcut(.defaultAction)
@@ -126,12 +115,14 @@ struct ArchiveItemSheet: View {
         }
         .padding(22)
         .frame(width: 430)
-        .onChange(of: model.outline.id) { _ in dismiss() }
-        .onChange(of: model.selectedIDs) { _ in dismiss() }
+        .onChange(of: model.selectedIDs) { _ in
+            // A drop targets its own directory, independently of the current selection.
+            if model.pendingOverwrite == nil { dismiss() }
+        }
         .task(id: model.checkingEditability) {
             // A folder can cover the whole archive. Keep cancellation and the
             // pending summary tied to this particular sheet and selection.
-            switch dialog {
+            switch model.dialog {
             case .delete, .info:
                 let result = await ArchiveItemSummary.calculate(model.selectedEntries, in: model.entries)
                 if !Task.isCancelled { summary = result }

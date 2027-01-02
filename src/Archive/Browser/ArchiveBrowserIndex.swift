@@ -1,4 +1,26 @@
 import Foundation
+import UniformTypeIdentifiers
+
+extension ArchiveEntry {
+    // The visible rows and the background sort must use the same localized label.
+    // NSCache is thread-safe and bounds the number of distinct extensions we keep.
+    private static let kindNames: NSCache<NSString, NSString> = {
+        let names = NSCache<NSString, NSString>()
+        names.countLimit = 512
+        return names
+    }()
+
+    var kindDescription: String {
+        if isLink { return "链接" }
+        if isDirectory { return "文件夹" }
+        let ext = (normalizedPath as NSString).pathExtension.lowercased()
+        guard !ext.isEmpty else { return "文件" }
+        if let name = Self.kindNames.object(forKey: ext as NSString) { return name as String }
+        let name = UTType(filenameExtension: ext)?.localizedDescription ?? ext.uppercased()
+        Self.kindNames.setObject(name as NSString, forKey: ext as NSString)
+        return name
+    }
+}
 
 enum ArchiveEntryFilter: String, CaseIterable, Sendable {
     case all = "全部", files = "文件", folders = "文件夹"
@@ -39,8 +61,8 @@ struct ArchiveBrowserIndex: Sendable {
 
     subscript(id: String) -> ArchiveEntry? { positions[id].map { entries[$0] } }
 
-    // The outline only renders names, sizes and dates. Enrich the entries used
-    // by selection and Get Info without rebuilding the tree or changing its ID.
+    // The outline keeps its original nodes. Visible cells resolve extra ZIP
+    // metadata by ID, so inspection does not rebuild or collapse the tree.
     func applyingMetadata(_ inspected: [ArchiveEntry]) async throws -> Self {
         var result = self
         for entry in inspected {
@@ -119,8 +141,10 @@ struct ArchiveBrowserIndex: Sendable {
             return ArchiveBrowserOutline(roots: children[folder] ?? [], children: children)
         }
         var sortedChildren: [String: [ArchiveEntry]] = [:]
-        for (path, entries) in children {
+        for (path, items) in children {
             try Task.checkCancellation()
+            // The search path above already reads the enriched entries.
+            let entries = sortOrder.first?.field == .packed ? items.map { self[$0.id] ?? $0 } : items
             sortedChildren[path] = try Self.sorted(entries, using: sortOrder)
         }
         return ArchiveBrowserOutline(roots: sortedChildren[folder] ?? [], children: sortedChildren)
@@ -131,8 +155,16 @@ struct ArchiveBrowserIndex: Sendable {
     private static func sorted(_ entries: [ArchiveEntry], using sortOrder: [ArchiveEntrySortComparator]) throws -> [ArchiveEntry] {
         try Task.checkCancellation()
         guard let primary = sortOrder.first else { return entries }
+        // Resolve UTTypes once per row, never in the comparison loop.
+        let kinds = primary.field == .kind ? try entries.map { entry in
+            try Task.checkCancellation()
+            return entry.kindDescription
+        } : nil
         let order = try entries.indices.sorted {
             try Task.checkCancellation()
+            if let kinds, entries[$0].isDirectory == entries[$1].isDirectory {
+                return primary.ordered(kinds[$0].localizedStandardCompare(kinds[$1])) == .orderedAscending
+            }
             return primary.compare(entries[$0], entries[$1]) == .orderedAscending
         }
         return order.map { entries[$0] }
@@ -142,7 +174,7 @@ struct ArchiveBrowserIndex: Sendable {
 /// Keep folders first and unavailable metadata last in either direction.
 /// Equal values keep the input order.
 struct ArchiveEntrySortComparator: SortComparator, Sendable {
-    enum Field: Hashable, Sendable { case name, size, modified, created }
+    enum Field: String, CaseIterable, Sendable { case name, modified, kind, size, packed, created }
     var field: Field = .name
     var order: SortOrder = .forward
 
@@ -155,7 +187,9 @@ struct ArchiveEntrySortComparator: SortComparator, Sendable {
         let result: ComparisonResult
         switch field {
         case .name: result = ordered(lhs.name.localizedStandardCompare(rhs.name))
+        case .kind: result = ordered(lhs.kindDescription.localizedStandardCompare(rhs.kindDescription))
         case .size: result = compareValues(lhs.isDirectory ? nil : lhs.size, rhs.isDirectory ? nil : rhs.size)
+        case .packed: result = compareValues(lhs.isDirectory ? nil : lhs.packedSize, rhs.isDirectory ? nil : rhs.packedSize)
         case .modified: result = compareValues(lhs.modifiedDate, rhs.modifiedDate)
         case .created: result = compareValues(lhs.createdDate, rhs.createdDate)
         }
@@ -171,7 +205,7 @@ struct ArchiveEntrySortComparator: SortComparator, Sendable {
         }
     }
 
-    private func ordered(_ result: ComparisonResult) -> ComparisonResult {
+    fileprivate func ordered(_ result: ComparisonResult) -> ComparisonResult {
         guard order == .reverse else { return result }
         switch result {
         case .orderedAscending: return .orderedDescending

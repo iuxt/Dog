@@ -796,15 +796,24 @@ MainActor.assumeIsolated {
     precondition(browsers.count == 1 && decryptors.count == 1)
     let browser = browsers[0]
     checkToolWindow(browser)
-    browser.setContentSize(browser.contentMinSize)
+    browser.setContentSize(NSSize(width: 1100, height: 680))
     waitForUI { firstSubview(ArchiveOutline.self, in: browser.contentView!)?.model.entries.count == 4 }
     let outline = firstSubview(ArchiveOutline.self, in: browser.contentView!)!
     waitForUI {
-        outline.tableColumns.filter { !$0.isHidden }.count == 2 &&
-        outline.rect(ofColumn: 1).maxX <= outline.visibleRect.maxX + 1 &&
-        outline.frame.width < browser.contentView!.bounds.width * 0.5
+        outline.tableColumns.filter { !$0.isHidden }.map(\.identifier.rawValue) == ["name", "modified", "kind", "size"] &&
+        outline.frame.width <= outline.visibleRect.width + 1
     }
+    browser.setContentSize(browser.contentMinSize)
+    waitForUI {
+        outline.tableColumns.filter { !$0.isHidden }.count == 1 && outline.rowHeight >= 46 &&
+        outline.frame.width <= outline.visibleRect.width + 1
+    }
+    pressSettingsButton("隐藏预览", in: browser)
+    waitForUI { outline.tableColumns.filter { !$0.isHidden }.count == 4 }
+    pressSettingsButton("显示预览", in: browser)
+    waitForUI { outline.tableColumns.filter { !$0.isHidden }.count == 1 }
     checkArchiveVideoFocus(outline, in: browser)
+    checkArchiveOverwrite(outline, in: browser)
     outline.model.search = "hello"
     waitForUI { outline.numberOfRows == 1 }
     pressSettingsButton("清空搜索", in: browser)

@@ -1,17 +1,65 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// NSOutlineView keeps the tree, keyboard navigation, multi-selection and
-/// native Finder file promises available on macOS 13.
-struct ArchiveOutlineView: NSViewRepresentable {
+struct ArchiveOutlineView: View {
+    typealias Field = ArchiveEntrySortComparator.Field
     @ObservedObject var model: ArchiveBrowserModel
-    @Binding var dialog: ArchiveItemDialog?
-    let showsModifiedDate: Bool
-    let showsKind: Bool
-    let showsCreatedDate: Bool
+    let fields: Set<Field>
     let chooseDestination: () -> Void
     let extractAll: () -> Void
     var isCollapsed = false
+    @State private var widths: [Field: CGFloat] = [:]
+
+    var body: some View {
+        GeometryReader { geometry in
+            // The inset outline adds margins and a gutter for each visible column.
+            let margins = CGFloat(16 + 17 * fields.count)
+            let needed = fields.reduce(margins) { $0 + (widths[$1] ?? $1.initialWidth) }
+            let compact = !isCollapsed && geometry.size.width < needed && fields.count > 1
+            VStack(spacing: 0) {
+                if compact {
+                    sortBar
+                    Divider()
+                }
+                ArchiveOutlineTable(view: self, compact: compact)
+            }
+        }
+    }
+
+    fileprivate func rememberWidth(_ width: CGFloat, for field: Field) {
+        guard field != .name, width != (widths[field] ?? field.initialWidth) else { return }
+        widths[field] = width
+    }
+
+    private var sortBar: some View {
+        let sort = model.sortOrder.first ?? .init()
+        return HStack(spacing: 6) {
+            Picker("排序方式", selection: Binding(get: { sort.field }, set: { field in
+                let order: SortOrder = field == .name || field == .kind ? .forward : .reverse
+                model.sortOrder = [.init(field: field, order: order)]
+            })) {
+                ForEach(Field.allCases.filter(fields.contains), id: \.self) { Text($0.title) }
+            }
+            .fixedSize()
+            Spacer()
+            Button {
+                model.sortOrder = [.init(field: sort.field, order: sort.order == .forward ? .reverse : .forward)]
+            } label: {
+                Label(sort.order == .forward ? "改为降序" : "改为升序",
+                      systemImage: sort.order == .forward ? "arrow.up" : "arrow.down")
+                    .frame(width: 24, height: 24).contentShape(Rectangle())
+            }
+            .labelStyle(.iconOnly).buttonStyle(.plain)
+        }
+        .controlSize(.small).font(.system(size: 12)).padding(.horizontal, 12).frame(height: 31)
+    }
+}
+
+/// Keep one outline mounted across layout changes so selection, focus and
+/// expanded branches belong to the same tree in both presentations.
+private struct ArchiveOutlineTable: NSViewRepresentable {
+    let view: ArchiveOutlineView
+    let compact: Bool
 
     func makeNSView(context: Context) -> NSScrollView {
         let scroll = NSScrollView()
@@ -19,16 +67,17 @@ struct ArchiveOutlineView: NSViewRepresentable {
         scroll.hasHorizontalScroller = true
         scroll.autohidesScrollers = true
         scroll.drawsBackground = false
-        scroll.documentView = ArchiveOutline(view: self)
+        scroll.documentView = ArchiveOutline(view: view)
         return scroll
     }
 
     func updateNSView(_ scroll: NSScrollView, context: Context) {
-        (scroll.documentView as? ArchiveOutline)?.update(view: self)
+        (scroll.documentView as? ArchiveOutline)?.update(view: view, compact: compact)
     }
 }
 
 final class ArchiveOutline: NSOutlineView, NSOutlineViewDataSource, NSOutlineViewDelegate {
+    private typealias Field = ArchiveEntrySortComparator.Field
     private final class Node: NSObject {
         let entry: ArchiveEntry
         init(_ entry: ArchiveEntry) { self.entry = entry }
@@ -40,17 +89,17 @@ final class ArchiveOutline: NSOutlineView, NSOutlineViewDataSource, NSOutlineVie
     private var indentedFolders: [Node: CGFloat] = [:]
     private var syncing = false
     private var restoreListFocus = false
+    private var compact = false
+    private var columnHeader: NSTableHeaderView?
+    private var metadataRevision = 0
     private(set) var view: ArchiveOutlineView
     var model: ArchiveBrowserModel { view.model }
 
     init(view: ArchiveOutlineView) {
         self.view = view
         super.init(frame: .zero)
-        addColumn("name", title: "名称", width: 180)
-        addColumn("size", title: "大小", width: 82)
-        addColumn("modified", title: "修改时间", width: 150, hidden: !view.showsModifiedDate)
-        addColumn("kind", title: "种类", width: 90, hidden: !view.showsKind)
-        addColumn("created", title: "创建时间", width: 150, hidden: !view.showsCreatedDate)
+        for field in Field.allCases { addColumn(field) }
+        columnHeader = headerView
         outlineTableColumn = tableColumns.first
         autoresizesOutlineColumn = false
         sortDescriptors = [NSSortDescriptor(key: "name", ascending: true)]
@@ -58,6 +107,7 @@ final class ArchiveOutline: NSOutlineView, NSOutlineViewDataSource, NSOutlineVie
         allowsColumnReordering = false
         style = .inset
         backgroundColor = .clear
+        usesAlternatingRowBackgroundColors = true
         rowHeight = 37
         columnAutoresizingStyle = .firstColumnOnlyAutoresizingStyle
         doubleAction = #selector(openItem)
@@ -71,16 +121,22 @@ final class ArchiveOutline: NSOutlineView, NSOutlineViewDataSource, NSOutlineVie
 
     required init?(coder: NSCoder) { nil }
 
-    private func addColumn(_ key: String, title: String, width: CGFloat, hidden: Bool = false) {
-        let column = NSTableColumn(identifier: .init(key))
-        column.title = title
-        column.minWidth = key == "name" ? 140 : 60
-        if key != "name" { column.resizingMask = .userResizingMask }
-        column.width = width
-        column.isHidden = hidden
-        if key == "size" { column.headerCell.alignment = .right }
-        if key != "kind" { column.sortDescriptorPrototype = NSSortDescriptor(key: key, ascending: true) }
+    private func addColumn(_ field: Field) {
+        let column = NSTableColumn(identifier: .init(field.rawValue))
+        column.title = field.title
+        column.minWidth = field == .name ? 140 : 60
+        if field != .name { column.resizingMask = .userResizingMask }
+        column.width = field.initialWidth
+        column.isHidden = !view.fields.contains(field)
+        if field == .size || field == .packed { column.headerCell.alignment = .right }
+        column.sortDescriptorPrototype = NSSortDescriptor(key: field.rawValue, ascending: field == .name || field == .kind)
         addTableColumn(column)
+    }
+
+    func outlineViewColumnDidResize(_ notification: Notification) {
+        guard !syncing, !compact, let column = notification.userInfo?["NSTableColumn"] as? NSTableColumn,
+              let field = Field(rawValue: column.identifier.rawValue) else { return }
+        view.rememberWidth(column.width, for: field)
     }
 
     // A zero-width outline can still receive navigation and file shortcuts.
@@ -98,19 +154,32 @@ final class ArchiveOutline: NSOutlineView, NSOutlineViewDataSource, NSOutlineVie
         }
     }
 
-    func update(view: ArchiveOutlineView) {
+    func update(view: ArchiveOutlineView, compact: Bool) {
+        let modeChanged = !view.isCollapsed && self.compact != compact
+        let fieldsChanged = self.view.fields != view.fields
+        let metadataChanged = metadataRevision != view.model.metadataRevision
+        metadataRevision = view.model.metadataRevision
+        let selectionVisible = modeChanged && selectedRow >= 0 && visibleRect.intersects(rect(ofRow: selectedRow))
         self.view = view
         syncing = true
         defer { syncing = false }
         isEnabled = !model.loading && !model.editing
         setCollapsed(view.isCollapsed)
-        let visibility = ["modified": view.showsModifiedDate, "kind": view.showsKind, "created": view.showsCreatedDate]
-        var hidColumn = false
-        for column in tableColumns {
-            if let visible = visibility[column.identifier.rawValue], column.isHidden == visible {
-                column.isHidden = !visible
-                if !visible { hidColumn = true }
+        if modeChanged {
+            self.compact = compact
+            headerView = compact ? nil : columnHeader
+            rowHeight = compact ? 48 : 37
+        }
+        if modeChanged || fieldsChanged {
+            for column in tableColumns.dropFirst() {
+                guard let field = Field(rawValue: column.identifier.rawValue) else { continue }
+                column.isHidden = self.compact || !view.fields.contains(field)
             }
+            sizeToFit()
+        }
+        let sort = model.sortOrder.first ?? .init()
+        if sortDescriptors.first?.key != sort.field.rawValue || sortDescriptors.first?.ascending != (sort.order == .forward) {
+            sortDescriptors = [NSSortDescriptor(key: sort.field.rawValue, ascending: sort.order == .forward)]
         }
         let changed = tree.id != model.outline.id
         if changed {
@@ -118,7 +187,8 @@ final class ArchiveOutline: NSOutlineView, NSOutlineViewDataSource, NSOutlineVie
             nodes.removeAll(keepingCapacity: true)
             reloadData()
         }
-        if changed || expanded != model.expandedFolders {
+        let expansionChanged = expanded != model.expandedFolders
+        if changed || expansionChanged {
             expanded = model.expandedFolders
             indentedFolders.removeAll(keepingCapacity: true)
             // Expand from the root down. Collapsed branches are never visited.
@@ -132,18 +202,23 @@ final class ArchiveOutline: NSOutlineView, NSOutlineViewDataSource, NSOutlineVie
                 }
                 index += 1
             }
-            fitNameColumn()
         }
-        // Hiding columns can leave the document at its old width. Only the name
-        // column resizes, so fitting preserves user-adjusted metadata widths.
-        if hidColumn { sizeToFit() }
+        if changed || modeChanged || expansionChanged { fitNameColumn() }
+        // Refresh cell content without resetting the outline's expansion or selection.
+        if !changed && (modeChanged || fieldsChanged || metadataChanged) {
+            let visible = self.rows(in: visibleRect)
+            if visible.length > 0 {
+                reloadData(forRowIndexes: IndexSet(integersIn: visible.location..<NSMaxRange(visible)),
+                           columnIndexes: IndexSet(integersIn: 0..<numberOfColumns))
+            }
+        }
         let rows = IndexSet(model.selectedIDs.compactMap { id -> Int? in
             guard let node = nodes[id] else { return nil }
             let index = row(forItem: node)
             return index >= 0 ? index : nil
         })
         if selectedRowIndexes != rows { selectRowIndexes(rows, byExtendingSelection: false) }
-        if changed, let row = rows.first { scrollRowToVisible(row) }
+        if changed || selectionVisible, let row = rows.first { scrollRowToVisible(row) }
     }
 
     // Only deep folders need extra room for their children's icons and filenames.
@@ -155,7 +230,9 @@ final class ArchiveOutline: NSOutlineView, NSOutlineViewDataSource, NSOutlineVie
     private func fitNameColumn() {
         guard let column = outlineTableColumn else { return }
         // A collapsed ancestor can temporarily hide an expanded branch.
-        let width = indentedFolders.lazy.compactMap { self.row(forItem: $0.key) >= 0 ? $0.value : nil }.max() ?? 140
+        let deepWidth = indentedFolders.lazy.compactMap { self.row(forItem: $0.key) >= 0 ? $0.value : nil }.max()
+        // The compact name cell also contains the size and modification time.
+        let width = deepWidth.map { $0 + (compact ? 128 : 0) } ?? 140
         guard width != column.minWidth else { return }
         // Raising minWidth alone doesn't update the cached cell positions.
         if column.width < width { column.width = width }
@@ -202,47 +279,30 @@ final class ArchiveOutline: NSOutlineView, NSOutlineViewDataSource, NSOutlineVie
     }
 
     func outlineView(_ outlineView: NSOutlineView, sortDescriptorsDidChange oldDescriptors: [NSSortDescriptor]) {
-        guard !syncing, let descriptor = sortDescriptors.first else { return }
-        let field: ArchiveEntrySortComparator.Field
-        switch descriptor.key {
-        case "modified": field = .modified
-        case "created": field = .created
-        case "size": field = .size
-        default: field = .name
-        }
+        guard !syncing, let descriptor = sortDescriptors.first,
+              let key = descriptor.key, let field = Field(rawValue: key) else { return }
         model.sortOrder = [.init(field: field, order: descriptor.ascending ? .forward : .reverse)]
     }
 
     func outlineView(_ outlineView: NSOutlineView, viewFor tableColumn: NSTableColumn?, item: Any) -> NSView? {
-        guard let node = item as? Node, let column = tableColumn else { return nil }
-        let entry = node.entry
-        let cell = makeView(withIdentifier: column.identifier, owner: self) as? NSTableCellView
-            ?? makeCell(column.identifier)
-        let ext = (entry.name as NSString).pathExtension
-        let text: String
-        let tip: String
-        switch column.identifier.rawValue {
-        case "name":
-            text = entry.name
-            tip = entry.normalizedPath
+        guard let node = item as? Node, let column = tableColumn,
+              let field = Field(rawValue: column.identifier.rawValue) else { return nil }
+        let entry = model.entryWithMetadata(node.entry)
+        if field == .name {
+            let id = NSUserInterfaceItemIdentifier(compact ? "compactName" : "name")
+            let cell = makeView(withIdentifier: id, owner: self) as? ArchiveNameCell ?? ArchiveNameCell(compact: compact)
+            cell.identifier = id
+            let ext = (entry.name as NSString).pathExtension
             let type: UTType = entry.isDirectory ? .folder : (UTType(filenameExtension: ext) ?? .data)
-            cell.imageView?.image = entry.isLink ? NSImage(systemSymbolName: "link", accessibilityDescription: "链接")
+            let image = entry.isLink ? NSImage(systemSymbolName: "link", accessibilityDescription: "链接")
                 : Self.icon(for: type)
-        case "size":
-            text = entry.isDirectory ? "" : ByteCountFormatter.string(fromByteCount: entry.size, countStyle: .file)
-            tip = entry.isDirectory ? text : "\(entry.size) 字节"
-        case "kind":
-            if entry.isLink { text = "链接" }
-            else if entry.isDirectory { text = "文件夹" }
-            else { text = UTType(filenameExtension: ext)?.localizedDescription ?? (ext.isEmpty ? "文件" : ext.uppercased()) }
-            tip = text
-        default:
-            let date = column.identifier.rawValue == "modified" ? entry.modifiedDate : entry.createdDate
-            text = date?.formatted(date: .numeric, time: .shortened) ?? "—"
-            tip = date?.formatted(date: .complete, time: .complete) ?? "—"
+            cell.configure(entry, fields: view.fields, image: image)
+            return cell
         }
-        cell.textField?.stringValue = text
-        cell.toolTip = tip
+        let cell = makeView(withIdentifier: column.identifier, owner: self) as? NSTableCellView
+            ?? makeCell(column.identifier, field: field)
+        cell.textField?.stringValue = field.value(for: entry)
+        cell.toolTip = field.value(for: entry, format: .full)
         return cell
     }
 
@@ -276,33 +336,22 @@ final class ArchiveOutline: NSOutlineView, NSOutlineViewDataSource, NSOutlineVie
         }
     }
 
-    private func makeCell(_ id: NSUserInterfaceItemIdentifier) -> NSTableCellView {
+    private func makeCell(_ id: NSUserInterfaceItemIdentifier, field: Field) -> NSTableCellView {
         let cell = NSTableCellView()
         cell.identifier = id
         let text = NSTextField(labelWithString: "")
-        text.lineBreakMode = .byTruncatingMiddle
+        text.lineBreakMode = .byTruncatingTail
         text.translatesAutoresizingMaskIntoConstraints = false
         cell.addSubview(text)
         cell.textField = text
-        if id.rawValue == "name" {
-            let icon = NSImageView()
-            icon.translatesAutoresizingMaskIntoConstraints = false
-            cell.addSubview(icon)
-            cell.imageView = icon
-            NSLayoutConstraint.activate([
-                icon.widthAnchor.constraint(equalToConstant: 23), icon.heightAnchor.constraint(equalToConstant: 23),
-                icon.leadingAnchor.constraint(equalTo: cell.leadingAnchor),
-                icon.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
-                text.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 8)
-            ])
-        } else {
-            text.font = .systemFont(ofSize: 12)
-            text.textColor = .secondaryLabelColor
-            if id.rawValue == "size" { text.alignment = .right }
-            text.leadingAnchor.constraint(equalTo: cell.leadingAnchor).isActive = true
-        }
-        text.centerYAnchor.constraint(equalTo: cell.centerYAnchor).isActive = true
-        text.trailingAnchor.constraint(equalTo: cell.trailingAnchor).isActive = true
+        text.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+        text.textColor = .secondaryLabelColor
+        if field == .size || field == .packed { text.alignment = .right }
+        NSLayoutConstraint.activate([
+            text.leadingAnchor.constraint(equalTo: cell.leadingAnchor),
+            text.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+            text.trailingAnchor.constraint(equalTo: cell.trailingAnchor)
+        ])
         return cell
     }
 
@@ -326,7 +375,7 @@ final class ArchiveOutline: NSOutlineView, NSOutlineViewDataSource, NSOutlineVie
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         if window?.firstResponder === self, isEnabled, event.modifierFlags.contains(.command) {
             if [51, 117].contains(event.keyCode), model.canEdit, !model.selectedIDs.isEmpty {
-                view.dialog = .delete(model.selectedEntries)
+                model.dialog = .delete(model.selectedEntries)
                 return true
             }
             if contextMenu(shortcutsOnly: true).performKeyEquivalent(with: event) { return true }

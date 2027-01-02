@@ -96,6 +96,9 @@ json.dump(response, sys.stdout)
 """)
             pgp.chmod(0o755)
             subprocess.run(["codesign", "--force", "--sign", "-", pgp], check=True)
+            sevenzip = contents / "Helpers/7zz"
+            shutil.copy(ROOT / "Vendor/7zip/7zz", sevenzip)
+            subprocess.run(["codesign", "--force", "--sign", "-", sevenzip], check=True)
             for name in ("AppIcon.icns", "Lake.svg"):
                 shutil.copy(ROOT / "Resources" / name, resources)
             for name in ("THIRD_PARTY_NOTICES.md", "sync_rules.py", "Karabiner-Elements.json"):
