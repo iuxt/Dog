@@ -1,6 +1,32 @@
 // 由 test_macos.py 与生产源码的函数部分一起编译，无需辅助功能权限。
+// 在测试模块中拦截 AX 写入，检查真正调用系统 API 时所在的线程，不改动任何窗口。
+func AXUIElementSetAttributeValue(_ element: AXUIElement, _ name: CFString, _ value: CFTypeRef) -> AXError {
+    var pid: pid_t = 0
+    guard AXUIElementGetPid(element, &pid) == .success,
+          Thread.isMainThread == (pid == getpid()) else {
+        writeStderr("错误的 AX 写入线程：\(name), pid=\(pid), main=\(Thread.isMainThread)")
+        exit(1)
+    }
+    return .success
+}
+
 let testArguments = Array(CommandLine.arguments.dropFirst())
 switch testArguments[0] {
+case "window-ax-thread":
+    func checkWrites(to pid: pid_t) {
+        let element = AXUIElementCreateApplication(pid)
+        precondition(setPoint(element, kAXPositionAttribute, .zero) == .success)
+        precondition(setSize(element, kAXSizeAttribute, CGSize(width: 800, height: 600)) == .success)
+        precondition(setBoolean(element, "AXFullScreen", false) == .success)
+    }
+    checkWrites(to: getpid())
+    DispatchQueue(label: "test.windows").async {
+        checkWrites(to: getpid())
+        checkWrites(to: getppid())
+        DispatchQueue.main.async { exit(0) }
+    }
+    RunLoop.main.run(until: Date(timeIntervalSinceNow: 3))
+    fatalError("AX 写入超时")
 case "window-handoff":
     let original = WindowIdentity(pid: 123, number: 42)
     let otherWindow = WindowIdentity(pid: 123, number: 43)
@@ -119,6 +145,8 @@ case "tiling-display":
                             OnscreenTileWindow(identity: behind, frame: main)]
     precondition(OnscreenTileWindow.onDisplay(0, from: mixed, screens: screens).map(\.identity) == [window, behind])
     precondition(OnscreenTileWindow.onDisplay(1, from: mixed, screens: screens).map(\.identity) == [other])
+    let repeated = [mixed[0], mixed[1], mixed[0], mixed[2], mixed[1]]
+    precondition(TileWindowList(onscreen: repeated, focused: nil).order == [window, other, behind])
 case "tiling-selection":
     let available = NSSize(width: 1024, height: 768)
     let nine = TilePickerView.size(count: 9, in: available)

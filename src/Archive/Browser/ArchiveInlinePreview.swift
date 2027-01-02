@@ -23,13 +23,9 @@ struct ArchiveInlinePreview: View {
                     Text(note).font(.caption).foregroundStyle(.secondary).padding(8)
                 }
             }
-        case let .binary(dump, note):
+        case let .binary(bytes, note):
             VStack(spacing: 0) {
-                ScrollView([.horizontal, .vertical]) {
-                    Text(verbatim: dump).font(.system(.caption, design: .monospaced))
-                        .textSelection(.enabled).fixedSize().padding(10)
-                }
-                Divider()
+                ArchiveBinaryPreview(bytes: bytes)
                 Text(note).font(.caption).foregroundStyle(.secondary).padding(8)
             }
         case let .table(table, source):

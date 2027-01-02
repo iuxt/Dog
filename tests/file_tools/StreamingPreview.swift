@@ -3,6 +3,7 @@ import Combine
 
 func testStreamingPreview(in root: URL) async throws {
     try await testStoredZIP(in: root)
+    try await testSlideSelection(in: root)
     try await testQuickLookSource(in: root)
     let limit = ArchivePreviewText.limit
     for length in [512, limit] {
@@ -66,6 +67,42 @@ func testStreamingPreview(in root: URL) async throws {
             } catch ArchiveError.incorrectPassword {}
         }
     }
+}
+
+@MainActor
+private func testSlideSelection(in root: URL) async throws {
+    let zip = root.appendingPathComponent("slides.zip")
+    let date = Date(timeIntervalSince1970: 1_730_000_000)
+    try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: zip.path)
+    let model = ArchiveBrowserModel(url: zip)
+    defer { model.close() }
+    model.load()
+    try await waitForBrowser { !model.busy && !model.checkingEditability }
+    model.selection = "lesson.pptx.pgp"
+    try await waitForBrowser { !model.previewing }
+    guard case .binary? = model.preview?.content else { fatalError("missing binary preview") }
+    precondition(model.preview?.data == nil)
+
+    // Finder can update metadata after opening the archive. Volumes without
+    // write generations must conservatively reject a ctime change.
+    if try zip.resourceValues(forKeys: [.generationIdentifierKey]).generationIdentifier != nil {
+        var marker: UInt8 = 1
+        precondition(setxattr(zip.path, "user.dog.metadata", &marker, 1, 0, 0) == 0)
+    }
+    model.selection = "lesson.pptx"
+    try await waitForBrowser { !model.previewing }
+    guard case let .text(text, _)? = model.preview?.content else { fatalError("missing slides after binary preview") }
+    precondition(model.previewError == nil && text.text == "幻灯片 1\nClassroom")
+
+    // Rewrite the one-byte ZIP comment without changing inode, size or mtime.
+    let file = try FileHandle(forWritingTo: zip)
+    try file.seek(toOffset: file.seekToEnd() - 1)
+    try file.write(contentsOf: Data("B".utf8))
+    try file.close()
+    try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: zip.path)
+    model.selection = "lesson.pptx.pgp"
+    try await waitForBrowser { !model.previewing }
+    precondition(model.preview == nil && model.previewError == ArchiveReadError.archiveChanged.localizedDescription)
 }
 
 private func testStoredZIP(in root: URL) async throws {

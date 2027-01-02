@@ -8,7 +8,7 @@ import Sparkle
 private final class ScheduledUpdateNotice: SPUDownloadData, @unchecked Sendable {
     override var url: URL { Bundle.main.bundleURL }
     override var data: Data {
-        Data("如需查看更新日志，请关闭此窗口，再从「关于 Dog」或菜单栏点「检查更新…」。".utf8)
+        Data("如需查看更新日志，请关闭此窗口，再到「设置 → 关于 Dog」点「检查更新…」。".utf8)
     }
     override var mimeType: String? { "text/plain" }
 }
@@ -54,7 +54,7 @@ enum UpdateState {
 }
 
 @MainActor
-final class DogUpdates: NSObject, ObservableObject, NSMenuItemValidation, SPUUpdaterDelegate,
+final class DogUpdates: NSObject, ObservableObject, SPUUpdaterDelegate,
                         @preconcurrency SPUStandardUserDriverDelegate {
     private lazy var driver = SPUStandardUserDriver(hostBundle: .main, delegate: self)
     private lazy var updater = SPUUpdater(hostBundle: .main, applicationBundle: .main,
@@ -81,8 +81,7 @@ final class DogUpdates: NSObject, ObservableObject, NSMenuItemValidation, SPUUpd
     }
     var canCheck: Bool { started && updater.canCheckForUpdates }
 
-    func install(in menu: NSMenu) {
-        menu.addItem(withTitle: "检查更新…", action: #selector(check), keyEquivalent: "").target = self
+    func start() {
         do {
             try updater.start()
             started = true
@@ -108,12 +107,10 @@ final class DogUpdates: NSObject, ObservableObject, NSMenuItemValidation, SPUUpd
             .store(in: &observations)
     }
 
-    @objc func check() {
+    func check() {
         guard canCheck else { return }
         updater.checkForUpdates()
     }
-
-    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool { canCheck }
 
     func updaterDidNotFindUpdate(_ updater: SPUUpdater, error: Error) {
         state = .noUpdate

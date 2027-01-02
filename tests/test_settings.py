@@ -133,7 +133,7 @@ json.dump(response, sys.stdout)
                 "swiftc", "-target", target, "-warnings-as-errors", "-F", frameworks,
                 "-framework", "Sparkle", "-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks",
                 *sorted((ROOT / "src").glob("Settings*.swift")), ROOT / "src/FileToolTasks.swift", ROOT / "src/Updates.swift",
-                ROOT / "src/CommandSocket.swift",
+                ROOT / "src/CommandSocket.swift", ROOT / "src/KeepAwake.swift",
                 *sorted((ROOT / "src").glob("Finder*.swift")),
                 *sorted((ROOT / "src/Archive").rglob("*.swift")),
                 *sorted((ROOT / "src/PGP").glob("*.swift")),

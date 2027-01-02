@@ -30,6 +30,7 @@ enum CapsLockTab: String, CaseIterable {
 final class SettingsController: NSObject, NSApplicationDelegate, NSWindowDelegate, ObservableObject {
     static let shared = SettingsController(loginItem: SMAppService.mainApp)
     let updates = DogUpdates()
+    let keepAwake = KeepAwake()
     let capsLock = CapsLockController()
     let finder: FinderService
     let pgpKeys: PGPKeyManager
@@ -65,6 +66,7 @@ final class SettingsController: NSObject, NSApplicationDelegate, NSWindowDelegat
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         installMenu()
+        updates.start()
         finder.start { [weak self] in self?.showFinder(.templates) }
         // Register once. Removing Dog in System Settings must survive later launches.
         if !didConfigureLoginItem { setLoginEnabled(true) }
@@ -123,6 +125,10 @@ final class SettingsController: NSObject, NSApplicationDelegate, NSWindowDelegat
         return false
     }
 
+    func applicationWillTerminate(_ notification: Notification) {
+        keepAwake.setEnabled(false)
+    }
+
     func applicationDidBecomeActive(_ notification: Notification) {
         refreshLoginStatus()
         finder.refresh()
@@ -175,7 +181,14 @@ final class SettingsController: NSObject, NSApplicationDelegate, NSWindowDelegat
         item.button?.toolTip = "Dog"
         item.button?.setAccessibilityLabel("Dog")
         let menu = NSMenu(title: "Dog")
-        menu.addItem(withTitle: "关于 Dog", action: #selector(openAbout), keyEquivalent: "").target = self
+        let awake = menu.addItem(withTitle: "保持唤醒", action: #selector(toggleKeepAwake), keyEquivalent: "")
+        awake.target = self
+        let row = KeepAwakeMenuView(rootView: KeepAwakeMenuRow(model: keepAwake))
+        row.sizingOptions = []
+        row.setFrameSize(NSSize(width: 250, height: 54))
+        row.autoresizingMask = [.width]
+        awake.view = row
+        menu.delegate = row
         menu.addItem(.separator())
         menu.addItem(withTitle: "打开压缩包…", action: #selector(openArchive), keyEquivalent: "o").target = self
         menu.addItem(withTitle: "压缩文件或文件夹…", action: #selector(compress), keyEquivalent: "").target = self
@@ -186,7 +199,6 @@ final class SettingsController: NSObject, NSApplicationDelegate, NSWindowDelegat
         menu.addItem(withTitle: "验证分离签名…", action: #selector(verify), keyEquivalent: "").target = self
         menu.addItem(.separator())
         menu.addItem(withTitle: "设置…", action: #selector(openSettings), keyEquivalent: ",").target = self
-        updates.install(in: menu)
         menu.addItem(.separator())
         menu.addItem(withTitle: "退出 Dog", action: #selector(NSApplication.terminate(_:)),
                      keyEquivalent: "q").target = NSApp
@@ -215,6 +227,7 @@ final class SettingsController: NSObject, NSApplicationDelegate, NSWindowDelegat
         NSApp.mainMenu = main
     }
 
+    @objc private func toggleKeepAwake() { keepAwake.setEnabled(!keepAwake.isEnabled) }
     @objc private func openArchive() { FileTools.chooseArchive(.browse) }
     @objc private func compress() { FileTools.chooseArchive(.compress) }
     @objc private func extract() { FileTools.chooseArchive(.autoExtract) }
@@ -223,7 +236,6 @@ final class SettingsController: NSObject, NSApplicationDelegate, NSWindowDelegat
     @objc private func verify() { FileTools.choosePGP(.verify) }
 
     @objc func openSettings() { show(.general) }
-    @objc private func openAbout() { show(.about) }
 
     func showFinder(_ tab: FinderTab) {
         show(.finder, tab: tab)

@@ -201,6 +201,10 @@ class MacOSTests(unittest.TestCase):
             self.assertEqual(self.run_command([self.program, option, 'unknown']).returncode, 2)
         self.assertEqual(self.run_command([self.program, 'serve', 'extra']).returncode, 2)
 
+    def test_window_ax_writes_use_main_thread_for_own_process(self):
+        result = self.run_command([self.harness, "window-ax-thread"])
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_window_handoff_rejects_focus_change(self):
         result = self.run_command([self.harness, "window-handoff"])
         self.assertEqual(result.returncode, 0, result.stderr)

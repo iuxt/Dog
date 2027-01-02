@@ -86,7 +86,7 @@ final class ArchiveBrowserModel: ObservableObject {
     @Published private(set) var checkingEditability = false
     private var inspectionTask: Task<Void, Never>?
     private var editor: ArchiveEditor?
-    private var listedStamp: ArchiveEditor.Stamp?
+    private var listedStamp: PreviewStamp?
     private var editTask: Task<Void, Never>?
     @Published private(set) var editing = false
     @Published var actionNotice: String?
@@ -260,7 +260,7 @@ final class ArchiveBrowserModel: ObservableObject {
                 }
                 applyOutline(refreshed, revealSelection: path != nil)
                 if encoding == .automatic, ["zip", "7z"].contains(ArchiveFormat.suffix(for: url)) {
-                    inspectForEditing(listed, stamp: stamp)
+                    inspectForEditing(listed, stamp: stamp.file)
                 }
             } catch is CancellationError { return }
             catch {
@@ -297,7 +297,7 @@ final class ArchiveBrowserModel: ObservableObject {
             let current = try? await Self.sourceStamp(url)
             guard !Task.isCancelled else { return }
             defer { checkingEditability = false }
-            guard let updated, current == stamp else { return }
+            guard let updated, current?.file == stamp else { return }
             self.index = updated
             editor = inspection.editor
         }
@@ -382,17 +382,36 @@ final class ArchiveBrowserModel: ObservableObject {
         }
     }
 
-    // Even a metadata lookup can block on a network volume. Check cancellation
-    // back on the main actor before publishing anything for this selection.
-    private nonisolated static func sourceStamp(_ url: URL) async throws -> ArchiveEditor.Stamp {
-        try Task.checkCancellation()
-        return try ArchiveEditor.Stamp(url)
+    // Finder can update extended attributes (and ctime) without writing any
+    // archive bytes. Use the write generation for previews where available.
+    // Editing and deletion still require the full, unchanged fingerprint.
+    private struct PreviewStamp: Sendable {
+        let file: ArchiveEditor.Stamp
+        let generation: Data?
+
+        func matches(_ current: Self) -> Bool {
+            guard let generation, let other = current.generation else { return file == current.file }
+            return generation == other && file.id == current.file.id && file.size == current.file.size
+                && file.modifiedSeconds == current.file.modifiedSeconds
+                && file.modifiedNanoseconds == current.file.modifiedNanoseconds
+        }
     }
 
-    private func checkSource(_ stamp: ArchiveEditor.Stamp) async throws {
+    // Even a metadata lookup can block on a network volume. Check cancellation
+    // back on the main actor before publishing anything for this selection.
+    private nonisolated static func sourceStamp(_ url: URL) async throws -> PreviewStamp {
+        try Task.checkCancellation()
+        let file = try ArchiveEditor.Stamp(url)
+        // URL caches resource values, including a previously read generation.
+        let fresh = URL(fileURLWithPath: url.path, isDirectory: false)
+        let values = try? fresh.resourceValues(forKeys: [.generationIdentifierKey])
+        return PreviewStamp(file: file, generation: values?.generationIdentifier as? Data)
+    }
+
+    private func checkSource(_ stamp: PreviewStamp) async throws {
         let current = try? await Self.sourceStamp(url)
         try Task.checkCancellation()
-        guard current == stamp else { throw ArchiveReadError.archiveChanged }
+        guard let current, stamp.matches(current) else { throw ArchiveReadError.archiveChanged }
     }
 
     private func resetPreview() {

@@ -43,10 +43,26 @@ func testInlinePreview() throws {
     precondition(image.width == 1 && image.height == 1 && image.format == "PNG")
     try testPreviewImage()
     guard case .empty = try render(Data(), "empty") else { fatalError("missing empty state") }
-    guard case let .binary(dump, note) = try render(Data(repeating: 0, count: 513), "blob.bin") else {
+    try testBinaryPreview()
+}
+
+private func testBinaryPreview() throws {
+    let binary = Data(repeating: 0, count: 513)
+    guard case let .binary(sample, note) = try ArchivePreparedPreview.render(binary, name: "blob.bin") else {
         fatalError("missing binary preview")
     }
-    precondition(note.contains("512") && dump.split(separator: "\n").count == 64)
+    precondition(note.contains("512") && sample == binary.prefix(512))
+    for (width, columns) in [(274, 8), (480, 12), (643, 16), (840, 24)] {
+        let dump = ArchiveHexDump(width: CGFloat(width))
+        precondition(dump.columns == columns && dump.lineWidth <= CGFloat(width))
+        let rows = String(dump.format(sample).characters).split(separator: "\n")
+        precondition(rows.count == (sample.count + columns - 1) / columns)
+        precondition(rows[1].hasPrefix(String(format: "%04X  ", columns)))
+    }
+    let dump = ArchiveHexDump(width: 274)
+    let rows = String(dump.format(Data([0, 31, 32, 65, 90, 126, 127, 255, 66])).characters).split(separator: "\n")
+    precondition(rows[0] == "0000  00 1F 20 41  5A 7E 7F FF  .. AZ~..")
+    precondition(rows[1].hasPrefix("0008  42 ") && rows[1].hasSuffix("  B") && rows[1].count == rows[0].count - 7)
 }
 
 private func testPreviewImage() throws {

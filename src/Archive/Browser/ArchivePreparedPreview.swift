@@ -11,13 +11,13 @@ struct ArchivePreviewImage {
 }
 
 /// Only complete, reusable bytes can be passed to system Quick Look.
-/// A clipped prefix is released once it has been converted to display content.
+/// A clipped prefix is only used to render the inline preview.
 struct ArchivePreparedPreview: Identifiable {
     enum Content {
         case empty
         case text(ArchivePreviewText, note: String? = nil)
         case table(ArchivePreviewTable, source: ArchivePreviewText)
-        case binary(String, note: String)
+        case binary(Data, note: String)
         case image(ArchivePreviewImage)
         case pdf(PDFDocument)
         case media(String, Data, ArchiveMediaRegion?)
@@ -109,20 +109,10 @@ struct ArchivePreparedPreview: Identifiable {
             }
             return .text(source, note: source.truncated ? "仅显示开头部分（最多 2 MiB）" : nil)
         }
-        return binaryPreview(data, partial: partial)
-    }
-
-    private static func binaryPreview(_ data: Data, partial: Bool) -> Content {
-        let prefix = data.prefix(ArchiveByteStream.Preview.sampleSize)
-        let lines = stride(from: 0, to: prefix.count, by: 8).map { offset in
-            let bytes = prefix.dropFirst(offset).prefix(8)
-            let hex = bytes.map { String(format: "%02X", $0) }.joined(separator: " ")
-            let ascii = bytes.map { (32...126).contains($0) ? $0 : UInt8(ascii: ".") }
-            return String(format: "%04X  ", offset) + hex.padding(toLength: 23, withPad: " ", startingAt: 0)
-                + "  " + String(decoding: ascii, as: UTF8.self)
-        }
+        // A Data slice would retain the entire buffer after a full Quick Look read.
+        let prefix = data.subdata(in: data.prefix(ArchiveByteStream.Preview.sampleSize).indices)
         let note = partial || data.count > prefix.count ? "十六进制 · 前 \(prefix.count) 字节" : "十六进制"
-        return .binary(lines.joined(separator: "\n"), note: note)
+        return .binary(prefix, note: note)
     }
 
     private static func thumbnail(_ data: Data) -> ArchivePreviewImage? {

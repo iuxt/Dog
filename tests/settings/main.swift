@@ -754,6 +754,10 @@ MainActor.assumeIsolated {
         }
     }
     let menu = settings.statusItem!.menu!
+    precondition(menu.items.first?.title == "保持唤醒" && menu.items.first?.view != nil)
+    precondition(menu.item(withTitle: "关于 Dog") == nil && menu.item(withTitle: "检查更新…") == nil)
+    precondition(!settings.keepAwake.isEnabled)
+    checkKeepAwakeFailures()
     for title in ["打开压缩包…", "压缩文件或文件夹…", "自动解压…", "OpenPGP 签名或加密…", "OpenPGP 解密…", "验证分离签名…"] {
         precondition(menu.item(withTitle: title)?.target === settings)
     }
@@ -946,7 +950,6 @@ MainActor.assumeIsolated {
     func allowsNotes() -> Bool {
         updates.updater(sender, shouldDownloadReleaseNotesForUpdate: item)
     }
-    precondition(menu.item(withTitle: "检查更新…")?.target === updates)
     precondition(!allowsNotes() && !updates.standardUserDriverShouldShowVersionHistory(for: item))
     for check in [SPUUpdateCheck.updates, .updatesInBackground, .updateInformation] {
         try! updates.updater(sender, mayPerform: check)
@@ -992,8 +995,19 @@ MainActor.assumeIsolated {
     }
     renderSettings()
     precondition(settingsButton("检查更新…", in: window) == nil)
+    @MainActor func keepAwakeSwitchValue() -> Bool? {
+        let control = settingsButton("保持唤醒", in: window, role: .checkBox) as? NSObject
+        return (control?.value(forKey: "accessibilityValue") as? NSNumber)?.boolValue
+    }
+    // NSSwitch can return false from accessibilityPerformPress even when its action ran.
+    _ = settingsButton("保持唤醒", in: window, role: .checkBox)?.accessibilityPerformPress?()
+    waitForUI { settings.keepAwake.isEnabled && keepAwakeSwitchValue() == true }
+    precondition(!SettingsController(loginItem: login).keepAwake.isEnabled)
     settings.showMenuBarIcon = true
     renderSettings()
+    precondition(settings.keepAwake.isEnabled)
+    checkKeepAwakeMenu(settings)
+    waitForUI { keepAwakeSwitchValue() == false }
     if settingsButton("设置…", in: window) == nil {
         pressSettingsButton("Dog 菜单", in: window)
     }
@@ -1095,7 +1109,7 @@ MainActor.assumeIsolated {
     precondition(window.attachedSheet == nil)
     precondition(settings.page == .finder && settings.finderTab == .templates)
     precondition(Bundle.main.url(forResource: "THIRD_PARTY_NOTICES", withExtension: "md") != nil)
-    menu.performActionForItem(at: menu.indexOfItem(withTitle: "关于 Dog"))
+    settings.page = .about
     renderSettings()
     precondition(settings.page == .about)
     waitForUI { settingsButton("检查更新…", in: window)?.isAccessibilityEnabled?() == true }
@@ -1109,5 +1123,9 @@ MainActor.assumeIsolated {
     precondition(window.isVisible && settings.page == .general)
     settings.showMenuBarIcon = true
     precondition(settings.statusItem?.isVisible == true)
+    checkKeepAwakeMenu(settings, keypad: true)
+    waitForUI { keepAwakeSwitchValue() == true }
+    settings.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification))
+    precondition(!settings.keepAwake.isEnabled)
     print("Settings tests passed")
 }

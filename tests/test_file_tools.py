@@ -82,6 +82,13 @@ class FileToolTests(unittest.TestCase):
             # Large preview fixtures with small disk footprints. The log splits
             # a UTF-8 character at both the detection and display boundaries.
             stored_media_fixtures(root)
+            slides = BytesIO()
+            with zipfile.ZipFile(slides, "w") as document:
+                document.writestr("ppt/slides/slide1.xml", '<a:p xmlns:a="urn:a"><a:t>Classroom</a:t></a:p>')
+            with zipfile.ZipFile(root / "slides.zip", "w") as archive:
+                archive.writestr("lesson.pptx", slides.getvalue())
+                archive.writestr("lesson.pptx.pgp", bytes(1024))
+                archive.comment = b"A"
             for version in ("A", "B"):
                 with zipfile.ZipFile(root / (version + ".zip"), "w", compression=zipfile.ZIP_DEFLATED) as archive:
                     archive.writestr("version.txt", version.encode() * (2**21 + 1))

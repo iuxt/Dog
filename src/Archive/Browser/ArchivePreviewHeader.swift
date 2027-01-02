@@ -53,8 +53,9 @@ struct ArchivePreviewHeader: View {
             Spacer(minLength: 0)
             if !entry.isDirectory {
                 Button(action: quickLook) {
-                    Label("快速查看", systemImage: "eye")
+                    Label("快速查看", systemImage: "eye").frame(minHeight: 18)
                 }
+                .modifier(ToolGlassButton()).controlSize(.large)
                 .disabled(!canQuickLook).fixedSize()
                 .help(entry.size > ArchiveBrowserService.previewLimit
                      ? "系统快速查看仅支持不超过 64 MiB 的文件"
@@ -62,9 +63,9 @@ struct ArchivePreviewHeader: View {
             }
             Button { showingInfo.toggle() } label: {
                 Label("显示简介", systemImage: "info.circle").font(.system(size: 17))
-                    .frame(width: 24, height: 30).contentShape(Rectangle())
+                    .frame(width: 30, height: 30).contentShape(Circle())
             }
-            .buttonStyle(.plain).labelStyle(.iconOnly).help("显示简介")
+            .labelStyle(.iconOnly).buttonStyle(.plain).modifier(ToolGlassCapsule()).help("显示简介")
             .popover(isPresented: $showingInfo) {
                 VStack(alignment: .leading, spacing: 12) {
                     Text(verbatim: entry.name).font(.headline).lineLimit(2).truncationMode(.middle)

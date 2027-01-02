@@ -186,6 +186,9 @@ struct SettingsView: View {
                      : "Dog 仍在后台运行。从「应用程序」打开 Dog 可返回设置。")
             }.accessibilityLabel("在菜单栏显示 Dog")
         }
+        Section("睡眠") {
+            KeepAwakeSetting(model: settings.keepAwake)
+        }
     }
 
     @ViewBuilder private var about: some View {
@@ -264,6 +267,119 @@ private struct PGPFinderSetting: View {
     }
 }
 
+private extension KeepAwake {
+    var binding: Binding<Bool> {
+        Binding(get: { self.isEnabled }, set: { self.setEnabled($0) })
+    }
+}
+
+private struct KeepAwakeSetting: View {
+    @ObservedObject var model: KeepAwake
+
+    var body: some View {
+        Toggle(isOn: model.binding) {
+            Text("保持唤醒")
+            Text("防止 Mac 因闲置而睡眠，显示器仍可自动关闭。")
+        }.accessibilityLabel("保持唤醒")
+        if let error = model.error {
+            Text(error).foregroundStyle(.red)
+        }
+    }
+}
+
+// AppKit forwards activation keys to a custom item's view only if it accepts
+// first responder. Leave arrow navigation and other commands to the menu.
+final class KeepAwakeMenuView: NSHostingView<KeepAwakeMenuRow>, NSMenuDelegate {
+    override var acceptsFirstResponder: Bool { true }
+
+    func menu(_ menu: NSMenu, willHighlight item: NSMenuItem?) {
+        let highlighted = item?.view === self
+        if rootView.highlighted != highlighted { rootView.highlighted = highlighted }
+    }
+
+    func menuDidClose(_ menu: NSMenu) {
+        // Older macOS versions don't send willHighlight(nil) on close.
+        if rootView.highlighted { rootView.highlighted = false }
+    }
+
+    override func keyDown(with event: NSEvent) {
+        let space = event.charactersIgnoringModifiers == " "
+        guard let item = enclosingMenuItem, item.isHighlighted, item.isEnabled, let menu = item.menu,
+              event.modifierFlags.isDisjoint(with: [.command, .control, .option, .shift]),
+              space || event.specialKey == .carriageReturn || event.specialKey == .enter else {
+            super.keyDown(with: event)
+            return
+        }
+        guard !event.isARepeat else { return }
+        menu.performActionForItem(at: menu.index(of: item))
+        if !space && rootView.model.error == nil { menu.cancelTracking() }
+    }
+}
+
+struct KeepAwakeMenuRow: View {
+    private static let hotCup = NSImage(systemSymbolName: "cup.and.heat.waves", accessibilityDescription: nil)
+        == nil ? "cup.and.saucer.fill" : "cup.and.heat.waves"
+
+    @ObservedObject var model: KeepAwake
+    var compact = false
+    var highlighted = false
+    @State private var hovering = false
+
+    private var detail: String {
+        model.error ?? (model.isEnabled ? "Mac 闲置时不自动睡眠" : "按系统设置自动睡眠")
+    }
+
+    // Status menus can open while Dog is inactive. A native NSSwitch then
+    // draws both states in gray, so keep the menu's indicator blue when on.
+    private var indicator: some View {
+        Capsule()
+            .fill(model.isEnabled ? Color.blue : Color.secondary.opacity(0.35))
+            .overlay(alignment: model.isEnabled ? .trailing : .leading) {
+                Circle().fill(.white).shadow(color: .black.opacity(0.18), radius: 1, y: 1).padding(2)
+            }
+            .frame(width: compact ? 30 : 36, height: compact ? 17 : 21)
+            .animation(.easeInOut(duration: 0.15), value: model.isEnabled)
+    }
+
+    var body: some View {
+        Button { model.setEnabled(!model.isEnabled) } label: {
+            HStack(spacing: compact ? 6 : 10) {
+                Image(systemName: model.isEnabled ? Self.hotCup : "cup.and.saucer")
+                    .font(.system(size: compact ? 12 : 17, weight: .medium))
+                    .foregroundStyle(model.isEnabled ? Color.white : .secondary)
+                    .frame(width: compact ? 22 : 34, height: compact ? 22 : 34)
+                    .background(model.isEnabled ? Color.blue : Color.secondary.opacity(0.16), in: Circle())
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("保持唤醒").font(compact ? .callout : .system(size: 14, weight: .semibold))
+                    if !compact {
+                        Text(detail).font(.callout).foregroundStyle(model.error == nil ? Color.secondary : .red)
+                    }
+                }
+                Spacer(minLength: 0)
+                indicator
+            }
+            .lineLimit(1).padding(.horizontal, compact ? 0 : 10)
+            .frame(height: compact ? 22 : 54)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityRepresentation {
+            Toggle("保持唤醒", isOn: model.binding).toggleStyle(.switch).accessibilityHint(detail)
+        }
+        .background {
+            if highlighted {
+                RoundedRectangle(cornerRadius: 9)
+                    .fill(Color.accentColor.opacity(0.2))
+                    .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Color.accentColor, lineWidth: 1))
+                    .padding(.horizontal, 5)
+            } else if compact && hovering {
+                Capsule().fill(Color.primary.opacity(0.05))
+            }
+        }
+        .onHover { if compact { hovering = $0 } }
+    }
+}
+
 private struct MenuPreview: View {
     @ObservedObject var settings: SettingsController
     @State private var expanded = false
@@ -294,7 +410,9 @@ private struct MenuPreview: View {
                 Text(Date(), style: .time)
             }.font(.callout).padding(.horizontal, 14).frame(height: 28).background(.thinMaterial)
             if settings.showMenuBarIcon && expanded {
-                VStack(alignment: .leading, spacing: 9) {
+                VStack(alignment: .leading, spacing: 6) {
+                    KeepAwakeMenuRow(model: settings.keepAwake, compact: true)
+                    Divider()
                     Button { FileTools.chooseArchive(.browse) } label: { Label("打开压缩包…", systemImage: "doc.zipper") }
                     Button { FileTools.choosePGP(.decrypt) } label: { Label("OpenPGP 解密…", systemImage: "lock.open") }
                     Divider()

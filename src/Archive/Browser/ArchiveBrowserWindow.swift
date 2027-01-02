@@ -104,17 +104,26 @@ struct ArchiveBrowserWindow: View {
             }
             .help(model.url.path)
             Spacer(minLength: 8)
-            Button(action: model.reload) { Label("刷新", systemImage: "arrow.clockwise") }
-                .labelStyle(.iconOnly).buttonStyle(.plain)
-                .help("刷新").keyboardShortcut("r").disabled(model.busy)
+            Button(action: model.reload) {
+                Label("刷新", systemImage: "arrow.clockwise").font(.system(size: 15))
+                    .frame(width: 30, height: 30).contentShape(Circle())
+            }
+            .labelStyle(.iconOnly).buttonStyle(.plain).modifier(ToolGlassCapsule())
+            .help("刷新").keyboardShortcut("r").disabled(model.busy)
             options
             Menu {
                 Button("解压所选项目…", action: chooseDestination)
                     .disabled(model.selectedIDs.isEmpty || !model.selectedEntries.allSatisfy(\.canExtract))
                 Button("全部解压到同名文件夹", action: extractAll)
             } label: {
-                Label("解压…", systemImage: "tray.and.arrow.down")
+                HStack(spacing: 8) {
+                    Label("解压…", systemImage: "tray.and.arrow.down")
+                    Image(systemName: "chevron.down").font(.caption.weight(.semibold)).accessibilityHidden(true)
+                }
+                .padding(.horizontal, 12).frame(height: 30).contentShape(Capsule())
             }
+            .menuStyle(.button).menuIndicator(.hidden).buttonStyle(.plain)
+            .modifier(ToolGlassCapsule())
             .fixedSize().disabled(model.busy || model.error != nil)
             search.frame(width: 200).disabled(model.error != nil)
             Button {
@@ -124,9 +133,9 @@ struct ArchiveBrowserWindow: View {
                 Label(expanded ? "显示文件列表" : (model.showsPreview ? "隐藏预览" : "显示预览"), systemImage: "sidebar.right")
                     .font(.system(size: 17))
                     .foregroundStyle(model.showsPreview ? Color.accentColor : Color.primary)
-                    .frame(width: 30, height: 30).contentShape(Rectangle())
+                    .frame(width: 30, height: 30).contentShape(Circle())
             }
-            .labelStyle(.iconOnly).buttonStyle(.plain)
+            .labelStyle(.iconOnly).buttonStyle(.plain).modifier(ToolGlassCapsule())
             .help(expanded ? "显示文件列表" : (model.showsPreview ? "隐藏预览" : "显示预览"))
             .keyboardShortcut("p", modifiers: [.command, .shift])
         }
@@ -149,7 +158,7 @@ struct ArchiveBrowserWindow: View {
         }
         .labelStyle(.iconOnly).buttonStyle(.plain)
         .padding(.horizontal, 10).frame(height: 30)
-        .background(.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
+        .background(.primary.opacity(0.06), in: Capsule())
     }
 
     private var options: some View {
@@ -169,9 +178,10 @@ struct ArchiveBrowserWindow: View {
             Toggle("显示创建时间", isOn: $showsCreatedDate)
         } label: {
             Label("更多操作", systemImage: "ellipsis.circle").labelStyle(.iconOnly)
-                .font(.system(size: 16)).frame(width: 26, height: 28).contentShape(Rectangle())
+                .font(.system(size: 16)).frame(width: 30, height: 30).contentShape(Circle())
         }
-        .menuStyle(.button).menuIndicator(.hidden).buttonStyle(.plain).help("更多操作与显示选项")
+        .menuStyle(.button).menuIndicator(.hidden).buttonStyle(.plain)
+        .modifier(ToolGlassCapsule()).help("更多操作与显示选项")
         .disabled(model.error != nil)
     }
 

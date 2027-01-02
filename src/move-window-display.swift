@@ -43,9 +43,24 @@ func acquireOperationLock(at path: String) throws -> Int32? {
 
 // MARK: - AX helpers
 
+private func onAppKitThread<T>(_ body: () -> T) -> T {
+    if Thread.isMainThread { return body() }
+    return DispatchQueue.main.sync(execute: body)
+}
+
+// 本进程的 AX 调用会直接进入 AppKit。只切换单次访问，让轮询和动画等待留在后台。
+private func withAXElement<T>(_ element: AXUIElement, _ body: (pid_t?) -> T) -> T {
+    var pid: pid_t = 0
+    let owner = AXUIElementGetPid(element, &pid) == .success ? pid : nil
+    if owner == getpid() { return onAppKitThread { body(owner) } }
+    return body(owner)
+}
+
 func copyAttribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
     var value: CFTypeRef?
-    let error = AXUIElementCopyAttributeValue(element, name as CFString, &value)
+    let error = withAXElement(element) { _ in
+        AXUIElementCopyAttributeValue(element, name as CFString, &value)
+    }
     if error != .success { dbg("read \(name) failed: \(error.rawValue)") }
     return error == .success ? value : nil
 }
@@ -78,35 +93,39 @@ func stringValue(_ value: CFTypeRef?) -> String? {
 }
 
 func isAttributeSettable(_ element: AXUIElement, _ name: String) -> Bool {
-    var settable = DarwinBoolean(false)
-    return AXUIElementIsAttributeSettable(element, name as CFString, &settable) == .success
-        && settable.boolValue
+    withAXElement(element) { _ in
+        var settable = DarwinBoolean(false)
+        return AXUIElementIsAttributeSettable(element, name as CFString, &settable) == .success
+            && settable.boolValue
+    }
+}
+
+private func setAttribute(_ element: AXUIElement, _ name: String, _ value: CFTypeRef) -> AXError {
+    let error = withAXElement(element) { _ in
+        AXUIElementSetAttributeValue(element, name as CFString, value)
+    }
+    if error != .success { dbg("write \(name) failed: \(error.rawValue)") }
+    return error
 }
 
 @discardableResult
 func setPoint(_ element: AXUIElement, _ name: String, _ point: CGPoint) -> AXError {
     var point = point
     guard let value = AXValueCreate(.cgPoint, &point) else { return .failure }
-    let error = AXUIElementSetAttributeValue(element, name as CFString, value)
-    if error != .success { dbg("write \(name) failed: \(error.rawValue)") }
-    return error
+    return setAttribute(element, name, value)
 }
 
 @discardableResult
 func setSize(_ element: AXUIElement, _ name: String, _ size: CGSize) -> AXError {
     var size = size
     guard let value = AXValueCreate(.cgSize, &size) else { return .failure }
-    let error = AXUIElementSetAttributeValue(element, name as CFString, value)
-    if error != .success { dbg("write \(name) failed: \(error.rawValue)") }
-    return error
+    return setAttribute(element, name, value)
 }
 
 @discardableResult
 func setBoolean(_ element: AXUIElement, _ name: String, _ value: Bool) -> AXError {
     let boolean = value ? kCFBooleanTrue : kCFBooleanFalse
-    let error = AXUIElementSetAttributeValue(element, name as CFString, boolean!)
-    if error != .success { dbg("write \(name) failed: \(error.rawValue)") }
-    return error
+    return setAttribute(element, name, boolean!)
 }
 
 func nearlyEqual(_ lhs: CGSize, _ rhs: CGSize, tolerance: CGFloat = 2) -> Bool {
@@ -204,13 +223,6 @@ func preferredWindow(in application: AXUIElement, allowUnfocused: Bool) -> AXUIE
     return firstWindow
 }
 
-// Keep AppKit objects on the main thread. AX calls and animation waits can
-// stay on the service's serial worker while the main thread handles the HUD.
-private func onAppKitThread<T>(_ body: () -> T) -> T {
-    if Thread.isMainThread { return body() }
-    return DispatchQueue.main.sync(execute: body)
-}
-
 func focusedWindow(allowUnfocused: Bool = true) -> AXUIElement? {
     let systemWide = AXUIElementCreateSystemWide()
     if let application = elementValue(
@@ -237,12 +249,12 @@ struct WindowIdentity: Codable, Hashable {
         .map { unsafeBitCast($0, to: GetNumber.self) }
 
     static func capture(_ window: AXUIElement) -> Self? {
-        guard let getNumber else { return nil }
-        var pid: pid_t = 0
-        var number: CGWindowID = 0
-        guard AXUIElementGetPid(window, &pid) == .success, pid > 0,
-              getNumber(window, &number) == .success, number != 0 else { return nil }
-        return Self(pid: pid, number: number)
+        withAXElement(window) { pid in
+            var number: CGWindowID = 0
+            guard let pid, pid > 0, let getNumber,
+                  getNumber(window, &number) == .success, number != 0 else { return nil }
+            return Self(pid: pid, number: number)
+        }
     }
 }
 
@@ -845,7 +857,9 @@ struct TileWindowList {
 
     init(onscreen: [OnscreenTileWindow], focused: (element: AXUIElement, identity: WindowIdentity)?) {
         self.focused = focused
-        order = onscreen.map(\.identity)
+        // 同一窗口只能占一个分区，按从前到后的顺序保留第一次出现的位置。
+        var seen = Set<WindowIdentity>()
+        order = onscreen.compactMap { seen.insert($0.identity).inserted ? $0.identity : nil }
     }
 
     mutating func window(_ identity: WindowIdentity, on screen: Int, screens: [ScreenGeometry],
