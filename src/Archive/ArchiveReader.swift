@@ -3,11 +3,12 @@ import Foundation
 
 enum ArchiveReadError: LocalizedError, Equatable {
     case listingTooLarge, previewTooLarge, entryUnavailable, extractionUnavailable, invalidListing
-    case unrepresentableName, resourceForkUnavailable
+    case unrepresentableName, resourceForkUnavailable, archiveChanged
     var errorDescription: String? {
         switch self {
+        case .archiveChanged: "压缩包已更改，请刷新后再预览。"
         case .listingTooLarge: "压缩包目录过大，请解压后查看。"
-        case .previewTooLarge: "仅支持预览不超过 64 MiB 的文件，请解压后打开。"
+        case .previewTooLarge: "此文件需要完整读取，超过 64 MiB 的预览上限。请解压后打开。"
         case .entryUnavailable: "无法预览文件夹、链接、重名或路径不安全的项目。"
         case .extractionUnavailable: "无法单独解压链接、重名或路径不安全的项目。"
         case .invalidListing: "无法安全读取压缩包目录。"

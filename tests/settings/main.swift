@@ -50,10 +50,10 @@ if CommandLine.arguments.count == 2 {
     }
 }
 @MainActor
-func firstSubview<T: NSView>(_ type: T.Type, in view: NSView) -> T? {
-    if let match = view as? T { return match }
+func firstSubview<T: NSView>(_ type: T.Type, in view: NSView, matching: (T) -> Bool = { _ in true }) -> T? {
+    if let match = view as? T, matching(match) { return match }
     for child in view.subviews {
-        if let match = firstSubview(type, in: child) { return match }
+        if let match = firstSubview(type, in: child, matching: matching) { return match }
     }
     return nil
 }
@@ -768,8 +768,29 @@ MainActor.assumeIsolated {
     outline.model.search = "hello"
     waitForUI { outline.numberOfRows == 1 }
     outline.selectRowIndexes([0], byExtendingSelection: false)
-    waitForUI { outline.model.previewText == "Dog archive preview" }
-    let preview = outline.model.previewURL!
+    waitForUI {
+        firstSubview(NSTextView.self, in: browser.contentView!) { $0.string == "Dog archive preview" } != nil
+    }
+    precondition(outline.model.quickLookURL == nil)
+    outline.model.search = "table.csv"
+    waitForUI { outline.numberOfRows == 1 && outline.selectedRow == -1 }
+    outline.selectRowIndexes([0], byExtendingSelection: false)
+    waitForUI {
+        firstSubview(NSTableView.self, in: browser.contentView!) { $0.numberOfColumns == 2 && $0.numberOfRows == 2 } != nil
+    }
+    let mode = firstSubview(NSSegmentedControl.self, in: browser.contentView!) {
+        $0.segmentCount == 2 && $0.label(forSegment: 1) == "原文"
+    }!
+    mode.selectedSegment = 1
+    precondition(mode.sendAction(mode.action, to: mode.target))
+    waitForUI {
+        firstSubview(NSTextView.self, in: browser.contentView!) { $0.string == "Name,Count\nDog,2" } != nil
+    }
+    precondition(outline.model.quickLookURL == nil)
+    pressSettingsButton("快速查看", in: browser)
+    waitForUI { outline.model.quickLookURL != nil }
+    let preview = outline.model.quickLookURL!
+    precondition(FileManager.default.fileExists(atPath: preview.path))
     browser.close()
     decryptors[0].close()
     waitForUI { !FileManager.default.fileExists(atPath: preview.path) }

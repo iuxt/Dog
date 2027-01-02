@@ -8,9 +8,16 @@ private struct SystemArchiveAPI: @unchecked Sendable {
     let create: @convention(c) () -> OpaquePointer?
     let filters: @convention(c) (OpaquePointer) -> Int32
     let formats: @convention(c) (OpaquePointer) -> Int32
-    let setFormatOption: @convention(c) (OpaquePointer, UnsafePointer<CChar>, UnsafePointer<CChar>, UnsafePointer<CChar>) -> Int32
+    let zip: (@convention(c) (OpaquePointer) -> Int32)?
+    let setFormatOption: @convention(c) (OpaquePointer, UnsafePointer<CChar>, UnsafePointer<CChar>, UnsafePointer<CChar>?) -> Int32
     let addPassphrase: @convention(c) (OpaquePointer, UnsafePointer<CChar>) -> Int32
     let open: @convention(c) (OpaquePointer, UnsafePointer<CChar>, Int) -> Int32
+    let openMemory: @convention(c) (OpaquePointer, UnsafeRawPointer, Int) -> Int32
+    let format: (@convention(c) (OpaquePointer) -> Int32)?
+    let formatName: (@convention(c) (OpaquePointer) -> UnsafePointer<CChar>?)?
+    let filterCount: (@convention(c) (OpaquePointer) -> Int32)?
+    let filterBytes: (@convention(c) (OpaquePointer, Int32) -> Int64)?
+    let sparseCount: (@convention(c) (OpaquePointer) -> Int32)?
     let next: @convention(c) (OpaquePointer, UnsafeMutablePointer<OpaquePointer?>) -> Int32
     let pathname: @convention(c) (OpaquePointer) -> UnsafePointer<CChar>?
     let size: @convention(c) (OpaquePointer) -> Int64
@@ -43,9 +50,16 @@ private struct SystemArchiveAPI: @unchecked Sendable {
         create = try symbol("archive_read_new", as: type(of: create))
         filters = try symbol("archive_read_support_filter_all", as: type(of: filters))
         formats = try symbol("archive_read_support_format_all", as: type(of: formats))
+        zip = try? symbol("archive_read_support_format_zip_seekable", as: type(of: formats))
         setFormatOption = try symbol("archive_read_set_format_option", as: type(of: setFormatOption))
         addPassphrase = try symbol("archive_read_add_passphrase", as: type(of: addPassphrase))
         open = try symbol("archive_read_open_filename", as: type(of: open))
+        openMemory = try symbol("archive_read_open_memory", as: type(of: openMemory))
+        format = try? symbol("archive_format", as: type(of: formats))
+        formatName = try? symbol("archive_format_name", as: (@convention(c) (OpaquePointer) -> UnsafePointer<CChar>?).self)
+        filterCount = try? symbol("archive_filter_count", as: type(of: formats))
+        filterBytes = try? symbol("archive_filter_bytes", as: (@convention(c) (OpaquePointer, Int32) -> Int64).self)
+        sparseCount = try? symbol("archive_entry_sparse_count", as: type(of: formats))
         next = try symbol("archive_read_next_header", as: type(of: next))
         pathname = try symbol("archive_entry_pathname_utf8", as: type(of: pathname))
         size = try symbol("archive_entry_size", as: type(of: size))
@@ -212,7 +226,35 @@ enum SystemArchiveReader {
     }
 
     static func read(_ url: URL, entry selected: ArchiveEntry, limit: Int,
-                     encoding: ArchiveNameEncoding = .automatic, password: String? = nil) throws -> Data {
+                     encoding: ArchiveNameEncoding = .automatic, password: String? = nil,
+                     preview: ArchiveByteStream.Preview? = nil) throws -> Data {
+        try withSelectedEntry(url, selected, encoding: encoding, password: password) { api, reader, entry in
+            guard preview != nil || api.size(entry) <= limit else { throw ArchiveReadError.previewTooLarge }
+            if let preview, !preview.encrypted, api.encrypted(entry) > 0 { throw ArchiveReadError.entryUnavailable }
+            return try readData(api, reader, size: selected.size, limit: limit, preview: preview)
+        }
+    }
+
+    /// A single pass-through filter and contiguous stored bytes are required
+    /// for the logical position after the header to be a physical file offset.
+    static func storedOffset(_ url: URL, entry: ArchiveEntry, encoding: ArchiveNameEncoding) throws -> Int64? {
+        try withSelectedEntry(url, entry, encoding: encoding, password: nil) { api, reader, header in
+            guard api.encrypted(header) == 0, api.filterCount?(reader) == 1,
+                  api.sparseCount?(header) == 0, let format = api.format?(reader) else { return nil }
+            switch format & 0xff0000 {
+            case 0x30000: // ARCHIVE_FORMAT_TAR
+                guard url.pathExtension.lowercased() == "tar" else { return nil }
+            case 0x50000: // ARCHIVE_FORMAT_ZIP
+                guard url.pathExtension.lowercased() == "zip", let name = api.formatName?(reader),
+                      String(cString: name).hasSuffix(" (uncompressed)") else { return nil }
+            default: return nil
+            }
+            return api.filterBytes?(reader, 0)
+        }
+    }
+
+    private static func withSelectedEntry<T>(_ url: URL, _ selected: ArchiveEntry, encoding: ArchiveNameEncoding,
+                                              password: String?, work: (SystemArchiveAPI, OpaquePointer, OpaquePointer) throws -> T) throws -> T {
         try withReader(url: url, encoding: encoding, password: password) { api, reader in
             var entry: OpaquePointer?
             while true {
@@ -224,22 +266,58 @@ enum SystemArchiveReader {
                     guard api.skip(reader) >= 0 else { throw failure(api, reader) }
                     continue
                 }
-                guard api.filetype(entry) == 0o100000, api.hardlink(entry) == nil else { throw ArchiveReadError.entryUnavailable }
-                guard api.size(entry) <= limit else { throw ArchiveReadError.previewTooLarge }
-                var output = Data()
-                var buffer = [UInt8](repeating: 0, count: 32_768)
-                while true {
-                    try Task.checkCancellation()
-                    let count = api.read(reader, &buffer, buffer.count)
-                    if count == 0 {
-                        guard output.count == selected.size else { throw ArchiveReadError.entryUnavailable }
-                        return output
-                    }
-                    guard count > 0 else { throw failure(api, reader) }
-                    guard output.count + count <= limit else { throw ArchiveReadError.previewTooLarge }
-                    output.append(contentsOf: buffer.prefix(count))
-                }
+                guard api.filetype(entry) == 0o100000, api.hardlink(entry) == nil,
+                      api.size(entry) == selected.size else { throw ArchiveReadError.entryUnavailable }
+                return try work(api, reader, entry)
             }
+        }
+    }
+
+    private static func readData(_ api: SystemArchiveAPI, _ reader: OpaquePointer, size: Int64, limit: Int,
+                                 preview: ArchiveByteStream.Preview? = nil) throws -> Data {
+        let result = try ArchiveByteStream.read(limit: limit, overflow: .previewTooLarge, preview: preview) { buffer, size in
+            let count = api.read(reader, &buffer, size)
+            guard count >= 0 else { throw failure(api, reader) }
+            return count
+        }
+        guard result.stopped || result.consumed == size else { throw ArchiveReadError.entryUnavailable }
+        return result.data
+    }
+
+    /// Office packages are ZIPs. Seek past embedded media and bound the combined
+    /// decompressed size of the selected parts, including for inaccurate headers.
+    static func readZIPParts(_ data: Data, names: Set<String>, limit: Int) throws -> [String: Data] {
+        try data.withUnsafeBytes { bytes in
+            guard let base = bytes.baseAddress, let api = SystemArchiveAPI.shared, let zip = api.zip,
+                  let reader = api.create() else {
+                throw ArchiveError.toolUnavailable
+            }
+            defer { _ = api.free(reader) }
+            // Don't inflate associated AppleDouble files while inspecting a header.
+            guard zip(reader) == 0, api.setFormatOption(reader, "zip", "mac-ext", nil) == 0,
+                  api.openMemory(reader, base, bytes.count) == 0 else { throw failure(api, reader) }
+            var parts: [String: Data] = [:]
+            var remaining = limit
+            var entry: OpaquePointer?
+            for _ in 0..<4_096 {
+                try Task.checkCancellation()
+                let status = api.next(reader, &entry)
+                if status == 1 { return parts }
+                guard status == 0, let entry, let path = api.pathname(entry) else { throw failure(api, reader) }
+                let name = String(cString: path)
+                guard names.contains(name) else {
+                    guard api.skip(reader) >= 0 else { throw failure(api, reader) }
+                    continue
+                }
+                guard parts[name] == nil, api.filetype(entry) == 0o100000, api.hardlink(entry) == nil,
+                      api.encrypted(entry) == 0 else { throw ArchiveReadError.entryUnavailable }
+                let size = api.size(entry)
+                guard size >= 0, size <= remaining else { throw ArchiveReadError.previewTooLarge }
+                let content = try readData(api, reader, size: size, limit: remaining)
+                remaining -= content.count
+                parts[name] = content
+            }
+            throw ArchiveReadError.listingTooLarge
         }
     }
 

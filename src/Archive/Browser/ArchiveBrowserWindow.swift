@@ -44,7 +44,7 @@ struct ArchiveBrowserWindow: View {
             password = nil
             model.close()
         }
-        .quickLookPreview($model.quickLookURL)
+        .quickLookPreview(Binding(get: { model.quickLookURL }, set: { if $0 == nil { model.dismissQuickLook() } }))
         .sheet(item: $dialog) { ArchiveItemSheet(model: model, dialog: $0) }
     }
 
@@ -183,6 +183,9 @@ struct ArchiveBrowserWindow: View {
                 Spacer()
                 Button(action: model.openQuickLook) { Label("快速查看", systemImage: "eye") }
                     .modifier(ToolGlassButton()).disabled(!model.canQuickLook)
+                    .help((model.selectedEntry?.size ?? 0) > ArchiveBrowserService.previewLimit
+                          ? "系统快速查看仅支持不超过 64 MiB 的文件"
+                          : "快速查看（空格）会写入临时明文副本，关闭后删除")
             }
             .padding(.horizontal, 14).frame(minHeight: 46)
             Divider()
@@ -203,7 +206,9 @@ struct ArchiveBrowserWindow: View {
     }
 
     @ViewBuilder private var previewContent: some View {
-        if model.previewing {
+        if let preview = model.preview {
+            ArchiveInlinePreview(preview: preview, name: model.selectedEntry?.name ?? "").id(preview.id)
+        } else if model.previewing {
             ProgressView().controlSize(.small)
         } else if let error = model.previewError {
             VStack(spacing: 12) {
@@ -215,13 +220,6 @@ struct ArchiveBrowserWindow: View {
                 }
             }
             .padding(14)
-        } else if model.hasCurrentPreview, let text = model.previewText {
-            ArchiveTextPreview(text: text).id(model.previewURL)
-        } else if model.hasCurrentPreview, let image = model.previewImage {
-            Image(image, scale: 1, label: Text(model.previewName ?? ""))
-                .resizable().scaledToFit().padding(16)
-        } else if model.hasCurrentPreview {
-            Button("使用快速查看打开", action: model.openQuickLook).modifier(ToolGlassButton())
         } else {
             VStack(spacing: 10) {
                 Image(systemName: "doc.text.magnifyingglass").font(.system(size: 36)).accessibilityHidden(true)
@@ -372,25 +370,4 @@ struct ArchiveBrowserWindow: View {
     private func fileSize(_ size: Int64) -> String {
         ByteCountFormatter.string(fromByteCount: size, countStyle: .file)
     }
-}
-
-/// Use AppKit's lazy layout for large text previews instead of measuring the whole string.
-private struct ArchiveTextPreview: NSViewRepresentable {
-    let text: String
-
-    func makeNSView(context: Context) -> NSScrollView {
-        let scroll = NSTextView.scrollableTextView()
-        if let view = scroll.documentView as? NSTextView {
-            view.isEditable = false
-            view.isSelectable = true
-            view.isRichText = false
-            view.layoutManager?.allowsNonContiguousLayout = true
-            view.font = .monospacedSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
-            view.textContainerInset = NSSize(width: 8, height: 8)
-            view.string = text
-        }
-        return scroll
-    }
-
-    func updateNSView(_ scroll: NSScrollView, context: Context) {}
 }

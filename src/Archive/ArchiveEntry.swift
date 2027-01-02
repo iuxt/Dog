@@ -55,11 +55,16 @@ struct ArchiveEntry: Identifiable, Equatable, Sendable {
             try Task.checkCancellation()
             let parts = nodes[i].normalizedPath.components(separatedBy: "/")
             guard parts.count <= 256 else { throw ArchiveReadError.listingTooLarge }
-            guard !parts.contains(".."), !parts.contains("") else { continue }
+            let addParents = !parts.contains("..") && !parts.contains("")
             var path = ""
             for part in parts.dropLast() {
+                guard !part.isEmpty, part != ".." else { break }
                 path = path.isEmpty ? part : path + "/" + part
-                if positions[path] == nil {
+                if let parent = positions[path] {
+                    // 7zz selects descendants even for a literal filename. A
+                    // file also used as a parent is ambiguous just like a duplicate.
+                    if !nodes[parent].isDirectory { nodes[parent].isLink = true }
+                } else if addParents {
                     guard nodes.count < 100_000 else { throw ArchiveReadError.listingTooLarge }
                     positions[path] = nodes.count
                     nodes.append(ArchiveEntry(path: path, size: 0, isDirectory: true))

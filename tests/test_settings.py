@@ -104,7 +104,7 @@ json.dump(response, sys.stdout)
             (contents / "Info.plist").write_bytes(plistlib.dumps(info))
             with zipfile.ZipFile(root / "Test.ZIP", "w") as fixture:
                 fixture.writestr("folder/hello.txt", "Dog archive preview")
-                fixture.writestr("world.txt", "Second file")
+                fixture.writestr("table.csv", "Name,Count\nDog,2")
             for name in ("first.txt", "second.txt"):
                 (root / name).write_text("Encrypted preview fixture")
             subprocess.run(["/usr/bin/zip", "-q", "-P", "fixture", "locked.zip", "first.txt", "second.txt"],

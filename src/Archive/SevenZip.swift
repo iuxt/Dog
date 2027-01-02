@@ -46,7 +46,8 @@ enum SevenZip {
     }
 
     static func capture(url: URL, arguments: [String], password: String?, progress: ArchiveProgress,
-                        limit: Int = 32 * 1_024 * 1_024, overflow: ArchiveReadError = .listingTooLarge) throws -> Data {
+                        limit: Int = 32 * 1_024 * 1_024, overflow: ArchiveReadError = .listingTooLarge,
+                        preview: ArchiveByteStream.Preview? = nil) throws -> Data {
         let process = Process()
         process.executableURL = try executableURL()
         process.arguments = arguments
@@ -85,25 +86,25 @@ enum SevenZip {
         }
         drainThread.qualityOfService = .userInitiated
         drainThread.start()
-        var result = Data()
         do {
-            var buffer = [UInt8](repeating: 0, count: 32_768)
-            while true {
-                let count = Darwin.read(output.fileHandleForReading.fileDescriptor, &buffer, buffer.count)
-                if count == 0 { break }
-                if count < 0 {
-                    if errno == EINTR { continue }
-                    throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+            let (result, stopped, consumed) = try ArchiveByteStream.read(limit: limit, overflow: overflow, preview: preview) { buffer, size in
+                while true {
+                    let count = Darwin.read(output.fileHandleForReading.fileDescriptor, &buffer, size)
+                    if count >= 0 { return count }
+                    if errno != EINTR { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
                 }
-                guard result.count + count <= limit else {
-                    throw overflow
-                }
-                result.append(contentsOf: buffer.prefix(count))
+            }
+            let interrupted = stopped && process.isRunning
+            if interrupted {
+                // Do not inflate the rest of a large entry or leave a writer
+                // blocked on a full stdout pipe. Reap it before publishing.
+                process.terminate()
+                try? output.fileHandleForReading.close()
             }
             process.waitUntilExit()
             drain.wait()
             try progress.finish()
-            guard process.terminationStatus == 0 else {
+            guard process.terminationStatus == 0 || (interrupted && !progress.passwordFailure) else {
                 let text = progress.detail + String(decoding: result.prefix(4_096), as: UTF8.self)
                 if progress.passwordFailure || text.localizedCaseInsensitiveContains("password")
                     || (password == nil && process.terminationStatus == 255) {
@@ -112,6 +113,7 @@ enum SevenZip {
                 throw ArchiveError.failed(progress.detail)
             }
             try Task.checkCancellation()
+            if let preview, !stopped, consumed != preview.size { throw ArchiveReadError.entryUnavailable }
             return result
         } catch {
             progress.cancel()

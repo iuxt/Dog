@@ -4,6 +4,7 @@ import Combine
 @MainActor
 final class ArchiveBrowserModel: ObservableObject {
     let url: URL
+    private let temporaryDirectory: URL
     var entries: [ArchiveEntry] { index.entries }
     @Published private(set) var loading = false
     @Published private(set) var error: String?
@@ -17,12 +18,9 @@ final class ArchiveBrowserModel: ObservableObject {
             else if !quickLookRequested && quickLookURL == nil { resetPreview() }
         }
     }
-    @Published var quickLookURL: URL?
+    @Published private(set) var quickLookURL: URL?
     @Published private(set) var previewing = false
-    @Published private(set) var previewURL: URL?
-    @Published private(set) var previewName: String?
-    @Published private(set) var previewText: String?
-    @Published private(set) var previewImage: CGImage?
+    @Published private(set) var preview: ArchivePreparedPreview?
     @Published private(set) var previewError: String?
     @Published private(set) var outline = ArchiveBrowserOutline()
     @Published private(set) var expandedFolders = Set<String>()
@@ -45,7 +43,7 @@ final class ArchiveBrowserModel: ObservableObject {
             guard selectedIDs != oldValue else { return }
             if passwordRetry != nil { clearActionResult() }
             // Invalidate the old preview synchronously, before handling a double click.
-            resetPreview(keepingContent: showsPreview && selection != nil)
+            resetPreview()
             if showsPreview { showPreview() }
         }
     }
@@ -61,7 +59,6 @@ final class ArchiveBrowserModel: ObservableObject {
     private var password: String?
     private var task: Task<Void, Never>?
     private var previewTask: Task<Void, Never>?
-    private var previewDirectory: URL?
     private var quickLookRequested = false
     private var closed = false
     @Published private(set) var extracting = false
@@ -89,6 +86,7 @@ final class ArchiveBrowserModel: ObservableObject {
     @Published private(set) var checkingEditability = false
     private var inspectionTask: Task<Void, Never>?
     private var editor: ArchiveEditor?
+    private var listedStamp: ArchiveEditor.Stamp?
     private var editTask: Task<Void, Never>?
     @Published private(set) var editing = false
     @Published var actionNotice: String?
@@ -96,8 +94,9 @@ final class ArchiveBrowserModel: ObservableObject {
     var canEdit: Bool { !closed && !busy && editor != nil && error == nil && !needsPassword }
     var selectedEntries: [ArchiveEntry] { selectedIDs.compactMap { index[$0] } }
 
-    init(url: URL) {
+    init(url: URL, temporaryDirectory: URL = FileManager.default.temporaryDirectory) {
         self.url = url
+        self.temporaryDirectory = temporaryDirectory
     }
 
     private static func passwordFailure(_ error: Error) -> ArchiveError? {
@@ -112,24 +111,22 @@ final class ArchiveBrowserModel: ObservableObject {
         return issue == .passwordRequired ? nil : issue
     }
 
-    private var previewEntryID: String?
-    var hasCurrentPreview: Bool {
-        previewURL != nil && previewEntryID == selection && !previewing && !loading && error == nil
-    }
-
     var canQuickLook: Bool {
         guard !closed, !busy, error == nil, let entry = selectedEntry else { return false }
         return entry.canPreview && entry.size <= ArchiveBrowserService.previewLimit
     }
 
     func openQuickLook() {
-        guard canQuickLook else { return }
-        if hasCurrentPreview {
-            quickLookURL = previewURL
-        } else {
-            quickLookRequested = true
-            if previewPasswordError == nil { showPreview() }
-        }
+        guard canQuickLook, quickLookURL == nil else { return }
+        quickLookRequested = true
+        showPreview()
+    }
+
+    func dismissQuickLook() {
+        guard let file = quickLookURL else { return }
+        quickLookURL = nil
+        ArchiveExternalCopies.shared.remove(file.deletingLastPathComponent())
+        if !showsPreview { preview = nil }
     }
 
     var isFiltering: Bool {
@@ -231,6 +228,7 @@ final class ArchiveBrowserModel: ObservableObject {
         inspectionTask?.cancel()
         checkingEditability = false
         editor = nil
+        listedStamp = nil
         actionNotice = nil
         let retryQuickLook = previewPasswordError != nil && quickLookRequested && password != nil ? selection : nil
         let retry = password == nil ? nil : passwordRetry
@@ -241,9 +239,9 @@ final class ArchiveBrowserModel: ObservableObject {
         task = FileToolTasks.shared.start { [weak self] in
             guard let self else { return }
             do {
-                let stamp = try? ArchiveEditor.Stamp(url)
+                let stamp = try await Self.sourceStamp(url)
                 let listed = try await ArchiveReader.list(url, password: password, encoding: encoding)
-                try Task.checkCancellation()
+                try await checkSource(stamp)
                 let built = try await ArchiveBrowserIndex.build(listed)
                 try Task.checkCancellation()
                 // Keep the old table mounted until the new sorted/filtered rows
@@ -251,6 +249,7 @@ final class ArchiveBrowserModel: ObservableObject {
                 let refreshed = try await refreshedOutline(built)
                 try Task.checkCancellation()
                 searchTask?.cancel()
+                listedStamp = stamp
                 index = built
                 fileCount = built.entries.lazy.filter { !$0.isDirectory }.count
                 folderCount = built.entries.count - fileCount
@@ -260,7 +259,7 @@ final class ArchiveBrowserModel: ObservableObject {
                     selection = built[path]?.id ?? built[path + "/"]?.id
                 }
                 applyOutline(refreshed, revealSelection: path != nil)
-                if let stamp, encoding == .automatic, ["zip", "7z"].contains(ArchiveFormat.suffix(for: url)) {
+                if encoding == .automatic, ["zip", "7z"].contains(ArchiveFormat.suffix(for: url)) {
                     inspectForEditing(listed, stamp: stamp)
                 }
             } catch is CancellationError { return }
@@ -295,9 +294,10 @@ final class ArchiveBrowserModel: ObservableObject {
             guard let self, !Task.isCancelled else { return }
             let updated = url.pathExtension.lowercased() == "zip"
                 ? try? await index.applyingMetadata(inspection.entries) : index
+            let current = try? await Self.sourceStamp(url)
             guard !Task.isCancelled else { return }
             defer { checkingEditability = false }
-            guard let updated, (try? ArchiveEditor.Stamp(url)) == stamp else { return }
+            guard let updated, current == stamp else { return }
             self.index = updated
             editor = inspection.editor
         }
@@ -313,72 +313,98 @@ final class ArchiveBrowserModel: ObservableObject {
         }
     }
 
-    func showPreview() {
+    private func showPreview() {
         guard showsPreview || quickLookRequested, !closed, !loading, !editing, error == nil,
-              !previewing, !hasCurrentPreview else { return }
-        previewError = nil
-        guard let entry = selectedEntry, !entry.isDirectory else {
-            clearPreview()
-            return
-        }
+              !previewing, previewPasswordError == nil, preview == nil || quickLookRequested else { return }
+        guard let entry = selectedEntry, !entry.isDirectory, let stamp = listedStamp else { return }
         guard entry.canPreview else {
-            clearPreview()
             previewError = ArchiveReadError.entryUnavailable.localizedDescription
             return
         }
-        // Keep the current content mounted until its replacement is ready.
+        previewError = nil
         previewing = true
         previewTask = FileToolTasks.shared.start { [weak self] in
             guard let self, !Task.isCancelled else { return }
             do {
-                // Starting the helper costs more than a short sequential scan.
-                let prepared = try await ArchivePreparedPreview.prepare(url, entry: entry, password: password,
-                    encoding: encoding, verifiedZIP: fileCount >= 8_192 ? editor : nil)
-                guard !Task.isCancelled else {
-                    await ArchivePreparedPreview.removeDirectory(prepared.directory)
-                    return
+                // A double click or space during the debounce needs one full read.
+                if !quickLookRequested { try await Task.sleep(for: .milliseconds(100)) }
+                let verifiedZIP = fileCount >= 8_192 ? editor : nil
+                try await checkSource(stamp)
+                if !quickLookRequested {
+                    let prepared = try await ArchivePreparedPreview.prepare(url, entry: entry, password: password,
+                        encoding: encoding, verifiedZIP: verifiedZIP)
+                    try await checkSource(stamp)
+                    preview = prepared
                 }
-                let previous = previewDirectory
-                ArchiveExternalCopies.shared.keep(prepared.directory)
-                previewDirectory = prepared.directory
-                previewEntryID = entry.id
-                previewURL = prepared.file
-                previewName = entry.name
-                previewText = prepared.text
-                previewImage = prepared.image
-                if quickLookRequested { quickLookURL = prepared.file }
-                if let previous { ArchiveExternalCopies.shared.remove(previous) }
+                if quickLookRequested {
+                    // Never write a clipped prefix. With the pane hidden, skip
+                    // classification and rendering entirely, even after unlock.
+                    let bytes: Data
+                    if let data = preview?.data { bytes = data }
+                    else {
+                        bytes = try await ArchiveBrowserService.preview(url, entry: entry, password: password,
+                            encoding: encoding, verifiedZIP: verifiedZIP)
+                        try await checkSource(stamp)
+                    }
+                    if showsPreview && preview == nil {
+                        let prepared = try await ArchivePreparedPreview.complete(bytes, name: entry.name)
+                        try await checkSource(stamp)
+                        if showsPreview { preview = prepared }
+                    }
+                    let file = try await ArchiveExternalCopies.quickLookFile(bytes, name: entry.name, in: temporaryDirectory)
+                    do { try await checkSource(stamp) }
+                    catch {
+                        await ArchiveExternalCopies.removeDirectory(file.deletingLastPathComponent())
+                        throw error
+                    }
+                    ArchiveExternalCopies.shared.keep(file.deletingLastPathComponent())
+                    quickLookURL = file
+                }
             } catch is CancellationError { return }
             catch {
                 guard !Task.isCancelled else { return }
-                clearPreview()
-                previewError = error.localizedDescription
-                previewPasswordError = Self.passwordFailure(error)
+                if (error as? ArchiveReadError) == .archiveChanged {
+                    preview = nil
+                    previewError = error.localizedDescription
+                } else if preview != nil {
+                    // A failed temporary write must not take the inline preview away.
+                    extractionError = "无法创建快速查看副本：" + error.localizedDescription
+                    if !showsPreview { preview = nil }
+                } else {
+                    previewError = error.localizedDescription
+                    previewPasswordError = Self.passwordFailure(error)
+                }
             }
             if previewPasswordError == nil { quickLookRequested = false }
             previewing = false
+            // The user may have revealed the pane during the temporary write.
+            if showsPreview && preview == nil && quickLookURL != nil { showPreview() }
         }
     }
 
-    private func resetPreview(keepingContent: Bool = false) {
+    // Even a metadata lookup can block on a network volume. Check cancellation
+    // back on the main actor before publishing anything for this selection.
+    private nonisolated static func sourceStamp(_ url: URL) async throws -> ArchiveEditor.Stamp {
+        try Task.checkCancellation()
+        return try ArchiveEditor.Stamp(url)
+    }
+
+    private func checkSource(_ stamp: ArchiveEditor.Stamp) async throws {
+        let current = try? await Self.sourceStamp(url)
+        try Task.checkCancellation()
+        guard current == stamp else { throw ArchiveReadError.archiveChanged }
+    }
+
+    private func resetPreview() {
         previewTask?.cancel()
         previewTask = nil
         quickLookRequested = false
-        if quickLookURL != nil { quickLookURL = nil }
-        if previewing { previewing = false }
-        if previewError != nil { previewError = nil }
-        if previewPasswordError != nil { previewPasswordError = nil }
-        if !keepingContent { clearPreview() }
+        dismissQuickLook()
+        preview = nil
+        previewing = false
+        previewError = nil
+        previewPasswordError = nil
     }
-
-    private func clearPreview() {
-        guard let directory = previewDirectory else { return }
-        previewDirectory = nil
-        previewEntryID = nil
-        previewURL = nil; previewName = nil; previewText = nil; previewImage = nil
-        ArchiveExternalCopies.shared.remove(directory)
-    }
-
 
     func addDroppedFiles(_ urls: [URL], to folder: String) {
         guard canEdit, !urls.isEmpty, urls.allSatisfy(\.isFileURL) else { return }
@@ -558,7 +584,7 @@ extension ArchiveBrowserModel {
                 editing = false
                 guard !closed, !Task.isCancelled else { return }
                 extractionError = error.localizedDescription
-                if selectedEntry != nil && !hasCurrentPreview { showPreview() }
+                if selectedEntry != nil && preview == nil { showPreview() }
             }
         }
     }
@@ -595,7 +621,7 @@ extension ArchiveBrowserModel {
         extracting = true
         extractionTask = FileToolTasks.shared.start { [self] in
             defer { extracting = false }
-            let directory = FileManager.default.temporaryDirectory.appendingPathComponent("dog-export-\(UUID())", isDirectory: true)
+            let directory = temporaryDirectory.appendingPathComponent("dog-export-\(UUID())", isDirectory: true)
             do {
                 try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false,
                                                         attributes: [.posixPermissions: 0o700])
@@ -604,7 +630,7 @@ extension ArchiveBrowserModel {
                 try Task.checkCancellation()
                 try finish(outputs, directory)
             } catch {
-                await ArchivePreparedPreview.removeDirectory(directory)
+                await ArchiveExternalCopies.removeDirectory(directory)
                 guard !closed, !Task.isCancelled else { return }
                 extractionError = error.localizedDescription
                 archivePasswordError = Self.passwordFailure(error)

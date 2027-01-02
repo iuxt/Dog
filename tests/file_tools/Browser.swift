@@ -2,6 +2,12 @@ import Foundation
 import Combine
 
 func testArchiveBrowser(in root: URL) async throws {
+    try testPreviewText()
+    try testOfficePreview()
+    try testInlinePreview()
+    try await testMediaPreview()
+    try await testStreamingPreview(in: root)
+    try await testPreviewSelection(in: root)
     let fm = FileManager.default
     let work = root.appendingPathComponent("browser", isDirectory: true)
     let folder = work.appendingPathComponent("目录", isDirectory: true)
@@ -21,9 +27,20 @@ func testArchiveBrowser(in root: URL) async throws {
         let entry = matches[0]
         precondition(entry.encrypted == operation.isEncryptedCompression)
         let preview = try await ArchivePreparedPreview.prepare(url, entry: entry, password: password)
-        precondition(preview.text == String(decoding: text, as: UTF8.self))
-        try checkData(preview.file, text)
-        await ArchivePreparedPreview.removeDirectory(preview.directory)
+        guard case let .text(value, nil) = preview.content else { fatalError("missing text preview") }
+        precondition(value == String(decoding: text, as: UTF8.self) && preview.data == text)
+        if operation == .zip {
+            try await testQuickLook(url, entry: entry, data: text)
+            let large = ArchiveEntry(path: entry.path, size: Int64(ArchiveBrowserService.previewLimit) + 1, isDirectory: false)
+            do {
+                _ = try await ArchiveBrowserService.preview(url, entry: large, password: nil)
+                fatalError("oversized full read accepted")
+            } catch ArchiveReadError.previewTooLarge {}
+            do {
+                _ = try await ArchivePreparedPreview.prepare(url, entry: large, password: nil)
+                fatalError("stale size accepted")
+            } catch ArchiveReadError.entryUnavailable {}
+        }
         let parent = index.entries.first { $0.name == folder.lastPathComponent }!
         let extracted = try await ArchiveDragExtraction.extract(url, selection: [entry, parent], into: work, password: password)
         precondition(extracted.count == 1 && extracted[0] != folder)
@@ -80,12 +97,64 @@ func testArchiveBrowser(in root: URL) async throws {
 }
 
 @MainActor
-private func waitForBrowser(_ ready: () -> Bool) async throws {
+func waitForBrowser(_ ready: () -> Bool) async throws {
     let deadline = ContinuousClock.now + .seconds(10)
     while !ready() {
         precondition(ContinuousClock.now < deadline, "archive browser timed out")
         try await Task.sleep(for: .milliseconds(10))
     }
+}
+
+@MainActor
+private func testQuickLook(_ url: URL, entry: ArchiveEntry, data: Data) async throws {
+    let fm = FileManager.default
+    // A missing temp parent makes any attempt to create a preview file fail.
+    let root = url.deletingLastPathComponent().appendingPathComponent("copies", isDirectory: true)
+    let model = ArchiveBrowserModel(url: url, temporaryDirectory: root)
+    defer { model.close() }
+    model.load()
+    try await waitForBrowser { !model.busy }
+    model.selection = entry.id
+    try await waitForBrowser { !model.previewing }
+    precondition(model.preview?.data == data && model.quickLookURL == nil && !fm.fileExists(atPath: root.path))
+    let id = model.preview?.id
+    model.openQuickLook()
+    try await waitForBrowser { !model.previewing }
+    precondition(model.extractionError != nil && model.quickLookURL == nil && model.preview?.id == id)
+    model.clearActionResult()
+
+    try fm.createDirectory(at: root, withIntermediateDirectories: false)
+    model.openQuickLook()
+    model.openQuickLook()
+    try await waitForBrowser { !model.previewing }
+    let file = model.quickLookURL!
+    let directory = file.deletingLastPathComponent()
+    let current = try fm.contentsOfDirectory(atPath: root.path)
+    precondition(current == [directory.lastPathComponent])
+    let permissions = try fm.attributesOfItem(atPath: directory.path)[.posixPermissions] as? Int
+    precondition(permissions == 0o700 && file.lastPathComponent == "预览.txt")
+    try checkData(file, data)
+    model.dismissQuickLook()
+    try await waitForBrowser { !fm.fileExists(atPath: directory.path) }
+    precondition(model.preview?.id == id && model.quickLookURL == nil)
+
+    model.showsPreview = false
+    precondition(model.preview == nil)
+    model.openQuickLook()
+    try await waitForBrowser { !model.previewing }
+    let hidden = model.quickLookURL!.deletingLastPathComponent()
+    precondition(model.preview == nil)
+    model.selection = nil
+    try await waitForBrowser { !fm.fileExists(atPath: hidden.path) }
+    precondition(model.preview == nil && model.quickLookURL == nil)
+    model.showsPreview = true
+    model.selection = entry.id
+    model.openQuickLook()
+    model.selection = model.entries.first { $0.name == "notes 1.txt" }!.id
+    try await waitForBrowser { !model.previewing }
+    precondition(model.quickLookURL == nil && model.preview?.data == Data("other".utf8))
+    let final = try fm.contentsOfDirectory(atPath: root.path)
+    precondition(final.isEmpty)
 }
 
 @MainActor
@@ -115,11 +184,11 @@ private func testFilteredRename(_ url: URL) async throws {
     precondition(!model.hasRenameConflict(original, name: original.parent))
     model.edit(.rename(original, "notes 10.txt"))
     try await waitForBrowser { !model.busy && !model.checkingEditability && !model.previewing }
-    precondition(model.selectedEntry?.name == "notes 10.txt" && model.hasCurrentPreview)
+    precondition(model.selectedEntry?.name == "notes 10.txt" && model.preview != nil)
     model.edit(.rename(model.selectedEntry!, "other.txt"))
     try await waitForBrowser { !model.busy && !model.checkingEditability && !model.previewing }
     precondition(model.extractionError == nil && model.entries.contains { $0.name == "other.txt" })
-    precondition(model.outline.roots.isEmpty && model.selectedIDs.isEmpty && model.previewURL == nil)
+    precondition(model.outline.roots.isEmpty && model.selectedIDs.isEmpty && model.preview == nil)
     model.resetFilters()
     precondition(model.selectedEntries.isEmpty)
 }
@@ -133,6 +202,17 @@ private func testBrowserUnlock(_ url: URL, entry: ArchiveEntry, text: Data) asyn
     try await waitForBrowser { !model.busy }
     try await waitForBrowser { !model.checkingEditability }
     precondition(model.error == nil && !model.needsPassword && !model.canEdit)
+    model.selection = entry.id
+    model.openQuickLook()
+    try await waitForBrowser { !model.previewing }
+    precondition(model.needsPassword && model.quickLookURL == nil)
+    model.load(password: "temporary")
+    try await waitForBrowser { !model.busy && !model.previewing }
+    precondition(model.preview == nil)
+    let file = model.quickLookURL!
+    try checkData(file, text)
+    model.load()
+    try await waitForBrowser { !model.busy && !FileManager.default.fileExists(atPath: file.path) }
     let destination = url.deletingLastPathComponent().appendingPathComponent("chosen", isDirectory: true)
     try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: false)
     var revealed: [URL] = []
