@@ -5,13 +5,14 @@ import SwiftUI
 // Add tool pages as cases with a symbol and a detail view.
 enum SettingsPage: String, CaseIterable, Identifiable {
     case general = "常规", about = "关于 Dog"
-    case finder = "右键菜单", archive = "压缩与解压", pgp = "OpenPGP"
+    case capsLock = "CapsLock", finder = "右键菜单", archive = "压缩与解压", pgp = "OpenPGP"
 
     static let primary: [Self] = [.general, .about]
     static let tools = allCases.filter { !primary.contains($0) }
     var id: Self { self }
     var icon: (String, Color) {
         switch self {
+        case .capsLock: return ("keyboard.fill", .blue)
         case .finder: return ("cursorarrow.click.2", .teal)
         case .archive: return ("archivebox.fill", .orange)
         case .pgp: return ("lock.shield.fill", .purple)
@@ -69,6 +70,16 @@ struct SettingsView: View {
         } detail: {
             Group {
                 switch settings.page {
+                case .capsLock:
+                    VStack(spacing: 0) {
+                        toolPage($settings.capsLockTab) {
+                            CapsLockSettings(model: settings.capsLock, tab: settings.capsLockTab)
+                        }
+                        if settings.capsLockTab == .shortcuts {
+                            CapsLockRuleBar(model: settings.capsLock)
+                        }
+                    }
+                    .onAppear { settings.capsLock.refresh() }
                 case .finder:
                     toolPage($settings.finderTab) {
                         switch settings.finderTab {

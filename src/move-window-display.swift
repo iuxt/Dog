@@ -5,7 +5,7 @@
 //   prev  移动到上一个屏幕
 //   1..9  移动到指定序号的屏幕
 //   fullscreen  切换当前窗口的原生全屏状态
-//   resize  在屏幕 80% 和 50% 两档大小之间切换，并保持居中
+//   resize  在两档大小之间切换，并保持居中（默认 80% 和 50%）
 //   tile  平铺当前屏幕上的窗口，再执行一次恢复原位置和尺寸
 //   tile-select  选择当前屏幕的窗口，按选择顺序平铺，再执行一次恢复
 //
@@ -396,6 +396,27 @@ func movedSize(_ size: CGSize, maximized: Bool, in destination: CGRect) -> CGSiz
     maximized ? destination.size : fittedSize(size, in: destination)
 }
 
+/// A minimum or maximum size can put both actual sizes closer to the same preset.
+/// Try the other preset once if the application accepted the resize but stayed put.
+func toggleWindowSize(from initial: CGSize, in area: CGSize, preferences: WindowPreferences,
+                      resize: (CGSize) throws -> CGSize) rethrows -> CGSize {
+    func distance(to ratio: CGFloat) -> CGFloat {
+        abs(initial.width / area.width - ratio) + abs(initial.height / area.height - ratio)
+    }
+    func size(_ ratio: CGFloat) -> CGSize {
+        CGSize(width: max(1, (area.width * ratio).rounded()),
+               height: max(1, (area.height * ratio).rounded()))
+    }
+    let small = CGFloat(preferences.small) / 100
+    let large = CGFloat(preferences.large) / 100
+    let (target, alternate) = distance(to: large) <= distance(to: small)
+        ? (size(small), size(large)) : (size(large), size(small))
+    let actual = try resize(target)
+    guard nearlyEqual(actual, initial), !nearlyEqual(actual, target),
+          !nearlyEqual(actual, alternate) else { return actual }
+    return try resize(alternate)
+}
+
 func screenIndex(containing point: CGPoint, screens: [ScreenGeometry]) -> Int? {
     if let index = screens.firstIndex(where: { $0.frame.contains(point) }) { return index }
 
@@ -416,14 +437,14 @@ indirect enum TileDivision {
     case window(Int)
     case split(columns: Bool, share: CGFloat, first: TileDivision, second: TileDivision)
 
-    static func preferred(for group: [Int]) -> Self {
+    static func preferred(for group: [Int], primaryShare: CGFloat) -> Self {
         func rows(_ top: Int, _ bottom: Int) -> Self {
             .split(columns: false, share: 0.5, first: .window(top), second: .window(bottom))
         }
         switch group.count {
         case 1: return .window(group[0])
         case 2: return .split(columns: true, share: 0.5, first: .window(group[0]), second: .window(group[1]))
-        case 3: return .split(columns: true, share: 0.6, first: .window(group[0]), second: rows(group[1], group[2]))
+        case 3: return .split(columns: true, share: primaryShare, first: .window(group[0]), second: rows(group[1], group[2]))
         default: return .split(columns: true, share: 0.5, first: rows(group[0], group[2]), second: rows(group[1], group[3]))
         }
     }
@@ -473,6 +494,7 @@ indirect enum TileDivision {
 }
 
 func tileFrames(for group: [Int], in area: CGRect, limits: [CGSize],
+                primaryShare: CGFloat = WindowPreferences.defaults.primaryShare,
                 avoiding rejected: [Int: [CGRect]] = [:]) -> [CGRect]? {
     func usableFrames(_ division: TileDivision) -> [CGRect]? {
         let size = division.minimumSize(limits)
@@ -483,7 +505,7 @@ func tileFrames(for group: [Int], in area: CGRect, limits: [CGSize],
         }) else { return nil }
         return group.compactMap { frames[$0] }
     }
-    if let preferred = usableFrames(TileDivision.preferred(for: group)) { return preferred }
+    if let preferred = usableFrames(.preferred(for: group, primaryShare: primaryShare)) { return preferred }
 
     var best: [CGRect]?
     var bestShortestSide: CGFloat = 0
@@ -520,6 +542,7 @@ enum TilePlacement {
 /// Try the most windows first. Learn size limits from an application's response
 /// before changing the window set, and keep the frontmost window in the layout.
 func applyTileLayout<Window>(_ windows: [Window], in area: CGRect,
+                             primaryShare: CGFloat = WindowPreferences.defaults.primaryShare,
                              place: (Window, CGRect) -> TilePlacement,
                              restore: (Window) -> Bool) -> [(Window, CGRect)]? {
     guard !windows.isEmpty else { return nil }
@@ -544,7 +567,8 @@ func applyTileLayout<Window>(_ windows: [Window], in area: CGRect,
     for group in groups {
         // Bound retries for apps whose constraints keep changing.
         for _ in 0...(2 * group.count) {
-            guard let frames = tileFrames(for: group, in: area, limits: limits, avoiding: rejected) else { break }
+            guard let frames = tileFrames(for: group, in: area, limits: limits,
+                                          primaryShare: primaryShare, avoiding: rejected) else { break }
             guard restoreRemoved(keeping: group) else {
                 _ = restoreRemoved(keeping: [])
                 return nil
@@ -1189,7 +1213,8 @@ func runTiling(windows: TileWindowList, screen: Int, appKitScreens: [NSScreen],
         return true
     }
 
-    guard let placed = applyTileLayout(candidates, in: area, place: { candidate, target in
+    let primaryShare = WindowPreferences.current.primaryShare
+    guard let placed = applyTileLayout(candidates, in: area, primaryShare: primaryShare, place: { candidate, target in
         var minimum: CGSize?
         if let actual = setTileFrame(candidate.element, to: target, fit: true, limitedBy: { minimum = $0 }) {
             return .placed(actual)
@@ -1326,7 +1351,7 @@ func runWindowCLI(_ args: [String]) -> Int32 {
 // Both entry points check AX access before resolving the target window or display.
 // Tiling uses a modal picker and must run on the main thread.
 func performWindowCommand(_ command: Command, expectedWindow: WindowIdentity?,
-                          expectedDisplay: CGDirectDisplayID?) -> Int32 {
+                          expectedDisplay: CGDirectDisplayID?, fromShortcut: Bool = false) -> Int32 {
     let cacheDirectory = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent("Library/Caches/Dog", isDirectory: true)
     let operationLock: Int32
@@ -1378,7 +1403,7 @@ func performWindowCommand(_ command: Command, expectedWindow: WindowIdentity?,
         writeStderr("move-window-display: 当前显示器无法完成窗口平铺或恢复")
     } catch let error as TilingError {
         let message = error == .noWindows ? "当前屏幕没有可平铺的窗口，请退出全屏或切换桌面" : "部分窗口未能恢复原来的大小或位置"
-        if case .tile(select: true) = command {
+        if case .tile(let select) = command, select || fromShortcut {
             showTilingNotice(message, on: noticeDisplay, cache: cacheDirectory)
             if error == .noWindows { return 0 }
         }
@@ -1448,11 +1473,7 @@ private func performSingleWindowCommand(_ command: Command, expectedWindow: Wind
 
     if case .toggleWindowSize = command {
         let target = screens[currentIndex].visibleFrame
-        let widthRatio = initialFrame.width / target.width
-        let heightRatio = initialFrame.height / target.height
-        let distanceFromLarge = abs(widthRatio - 0.80) + abs(heightRatio - 0.80)
-        let distanceFromSmall = abs(widthRatio - 0.50) + abs(heightRatio - 0.50)
-        let targetRatio: CGFloat = distanceFromLarge <= distanceFromSmall ? 0.50 : 0.80
+        let preferences = WindowPreferences.current
 
         let wasFullScreen = boolValue(copyAttribute(window, "AXFullScreen")) == true
         let rollbackFrame = try prepareWindowFrame(window, initial: initialFrame, fullScreen: wasFullScreen)
@@ -1467,32 +1488,24 @@ private func performSingleWindowCommand(_ command: Command, expectedWindow: Wind
             )
         }
 
-        let desiredSize = CGSize(
-            width: max(1, (target.width * targetRatio).rounded()),
-            height: max(1, (target.height * targetRatio).rounded())
-        )
-        let desiredOrigin = mappedOrigin(
-            in: target,
-            size: desiredSize,
-            xRatio: 0.5,
-            yRatio: 0.5
-        )
-        dbg(
-            "resizing on display \(currentIndex + 1) ratio=\(targetRatio) "
-                + "desiredOrigin=\(desiredOrigin) desiredSize=\(desiredSize)"
-        )
-
-        // 先移动到目标中心附近，再调整尺寸，最后按应用实际接受的尺寸精确居中。
-        _ = setPoint(window, kAXPositionAttribute as String, desiredOrigin)
-        guard setSize(window, kAXSizeAttribute as String, desiredSize) == .success else {
-            throw failMove(
-                "move-window-display: 当前窗口拒绝调整大小",
-                window: window,
-                restoreFrame: rollbackFrame,
-                restoreFullScreen: wasFullScreen
-            )
+        let actualSize = try toggleWindowSize(from: initialFrame.size, in: target.size,
+                                              preferences: preferences) { desiredSize in
+            dbg("resizing on display \(currentIndex + 1) desiredSize=\(desiredSize)")
+            // 放大前为窗口留出空间。缩小时等实际尺寸稳定后再居中，避免受限窗口来回跳动。
+            if desiredSize.width > rollbackFrame.width || desiredSize.height > rollbackFrame.height {
+                let origin = mappedOrigin(in: target, size: desiredSize, xRatio: 0.5, yRatio: 0.5)
+                _ = setPoint(window, kAXPositionAttribute as String, origin)
+            }
+            guard setSize(window, kAXSizeAttribute as String, desiredSize) == .success else {
+                throw failMove(
+                    "move-window-display: 当前窗口拒绝调整大小",
+                    window: window,
+                    restoreFrame: rollbackFrame,
+                    restoreFullScreen: wasFullScreen
+                )
+            }
+            return waitForSize(window, expected: desiredSize) ?? desiredSize
         }
-        let actualSize = waitForSize(window, expected: desiredSize) ?? desiredSize
         let centeredOrigin = mappedOrigin(
             in: target,
             size: actualSize,

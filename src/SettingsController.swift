@@ -22,10 +22,15 @@ enum PGPTab: String, CaseIterable {
     case keys = "密钥管理", encryption = "加密偏好", associations = "文件关联"
 }
 
+enum CapsLockTab: String, CaseIterable {
+    case shortcuts = "快捷键", window = "窗口", brightness = "亮度"
+}
+
 @MainActor
 final class SettingsController: NSObject, NSApplicationDelegate, NSWindowDelegate, ObservableObject {
     static let shared = SettingsController(loginItem: SMAppService.mainApp)
     let updates = DogUpdates()
+    let capsLock = CapsLockController()
     let finder: FinderService
     let pgpKeys: PGPKeyManager
     let archiveAssociations = FileAssociationModel(AssociatedFormat.archives)
@@ -34,12 +39,14 @@ final class SettingsController: NSObject, NSApplicationDelegate, NSWindowDelegat
     private let loginItem: LoginItem
     private var window: NSWindow?
     private var pendingNavigation: (page: SettingsPage, tab: FinderTab?)?
+    private var refreshCapsLockAfterSheet = false
     private(set) var statusItem: NSStatusItem?
     @Published var page: SettingsPage = .general
     // Keep each selection with the window when SwiftUI replaces the detail view.
     @Published var finderTab: FinderTab = .display
     @Published var archiveTab: ArchiveTab = .preferences
     @Published var pgpTab: PGPTab = .keys
+    @Published var capsLockTab: CapsLockTab = .shortcuts
     @Published private(set) var loginStatus: SMAppService.Status
     @Published private(set) var loginError: String?
     @AppStorage("didConfigureLoginItem") private var didConfigureLoginItem = false
@@ -119,6 +126,10 @@ final class SettingsController: NSObject, NSApplicationDelegate, NSWindowDelegat
     func applicationDidBecomeActive(_ notification: Notification) {
         refreshLoginStatus()
         finder.refresh()
+        if page == .capsLock {
+            if window?.attachedSheet != nil { refreshCapsLockAfterSheet = true }
+            else { capsLock.refresh() }
+        }
     }
 
     var loginEnabled: Bool { loginStatus == .enabled }
@@ -220,6 +231,10 @@ final class SettingsController: NSObject, NSApplicationDelegate, NSWindowDelegat
 
     func windowDidEndSheet(_ notification: Notification) {
         applyPendingNavigation()
+        if refreshCapsLockAfterSheet {
+            refreshCapsLockAfterSheet = false
+            if page == .capsLock { capsLock.refresh() }
+        }
     }
 
     private func applyPendingNavigation() {

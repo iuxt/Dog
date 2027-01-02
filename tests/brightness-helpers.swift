@@ -1,6 +1,21 @@
 let testArguments = Array(CommandLine.arguments.dropFirst())
+// The argument domain only affects this test process.
+func setPreferences(step: Int, showToast: Bool) {
+    UserDefaults.standard.setVolatileDomain([BrightnessPreferences.stepKey: step,
+                                             BrightnessPreferences.toastKey: showToast],
+                                            forName: UserDefaults.argumentDomain)
+}
+
 switch testArguments.first {
 case "protocol":
+    precondition(BrightnessPreferences.step(for: "up") == 5 && BrightnessPreferences.showToast)
+    for step in [1, 2, 5, 10] {
+        setPreferences(step: step, showToast: true)
+        precondition(BrightnessPreferences.step(for: "up") == step)
+        precondition(BrightnessPreferences.step(for: "down") == -step)
+    }
+    setPreferences(step: 99, showToast: false)
+    precondition(BrightnessPreferences.step(for: "up") == 5 && !BrightnessPreferences.showToast)
     // Captured response from the HDMI monitor, followed by checksum-preserving semantic errors.
     let valid: [UInt8] = [0x6e, 0x88, 0x02, 0, 0x10, 0, 0, 100, 0, 70, 0x86, 0]
     precondition(try! decodeBrightness(valid) == Brightness(current: 70, maximum: 100))
@@ -19,10 +34,12 @@ case "protocol":
         do { _ = try decodeBrightness(bad); fatalError("Accepted invalid reply") } catch {}
     }
     do { _ = try decodeBrightness(Array(valid.prefix(10))); fatalError("Accepted truncated reply") } catch {}
-    precondition(Brightness(current: 2, maximum: 100).adjusted(direction: -1) == 0)
-    precondition(Brightness(current: 99, maximum: 100).adjusted(direction: 1) == 100)
-    precondition(Brightness(current: 100, maximum: 200).adjusted(direction: 1) == 110)
-    precondition(Brightness(current: 1, maximum: 10).adjusted(direction: -1) == 0)
+    precondition(Brightness(current: 2, maximum: 100).adjusted(by: -5).current == 0)
+    precondition(Brightness(current: 99, maximum: 100).adjusted(by: 5).current == 100)
+    precondition(Brightness(current: 100, maximum: 200).adjusted(by: 5).current == 110)
+    precondition(Brightness(current: 1, maximum: 10).adjusted(by: -5).current == 0)
+    precondition(Brightness(current: 80, maximum: 255).adjusted(by: -2).current == 75)
+    precondition(Brightness(current: 3, maximum: 10).adjusted(by: 1).current == 4)
     precondition(Brightness(current: 70, maximum: 100).percentage == 70)
     precondition(Brightness(current: 140, maximum: 200).percentage == 70)
     precondition(Brightness(current: 1, maximum: 3).percentage == 33)
@@ -45,7 +62,7 @@ case "toast-activity":
     try FileManager.default.createDirectory(at: cache, withIntermediateDirectories: true)
     let paths = BrightnessToastPaths(directory: cache, displayID: 42)
     // Show pending immediately even without a prior value, without inventing a percentage.
-    _ = try enqueueBrightnessAdjustment(direction: 1, displayID: 42, cache: cache)
+    _ = try enqueueBrightnessAdjustment(by: 5, displayID: 42, cache: cache)
     let pending = try JSONDecoder().decode(BrightnessToastState.self, from: Data(contentsOf: paths.state))
     precondition(pending.percentage == nil && pending.pending == true)
     // A confirmed value is reused for an immediate preview before hardware reads.
@@ -56,7 +73,7 @@ case "toast-activity":
     adjustment.directions = []
     adjustment.completedRevision = adjustment.revision
     try adjustmentPaths.save(adjustment, displayID: 42, cache: cache)
-    _ = try enqueueBrightnessAdjustment(direction: 1, displayID: 42, cache: cache)
+    _ = try enqueueBrightnessAdjustment(by: 5, displayID: 42, cache: cache)
     let refreshed = try JSONDecoder().decode(BrightnessToastState.self, from: Data(contentsOf: paths.state))
     precondition(refreshed.percentage == 70)
     precondition(refreshed.pending == true)
@@ -99,12 +116,12 @@ case "debounce":
     var reads = 0
     var writes: [UInt16] = []
     var injected = false
-    let burst = try enqueueBrightnessAdjustment(direction: 1, displayID: 42, cache: cache, now: clock)!
+    let burst = try enqueueBrightnessAdjustment(by: 5, displayID: 42, cache: cache, now: clock)!
     try applyBrightnessAdjustments(displayID: 42, cache: cache, lease: burst, read: {
         reads += 1
         // A second key arrives while the initial monitor read is still running.
         clock += 0.05
-        _ = try enqueueBrightnessAdjustment(direction: 1, displayID: 42, cache: cache, now: clock)
+        _ = try enqueueBrightnessAdjustment(by: 5, displayID: 42, cache: cache, now: clock)
         return Brightness(current: 50, maximum: 100)
     }, write: { value in
         precondition(clock >= 100.2 + brightnessSettleDelay)
@@ -115,9 +132,9 @@ case "debounce":
             // Preview is visible and no hardware write has happened yet.
             precondition(try! toast(cache).percentage == 60)
             clock = 100.2
-            _ = try! enqueueBrightnessAdjustment(direction: 1, displayID: 42, cache: cache, now: clock)
+            _ = try! enqueueBrightnessAdjustment(by: 5, displayID: 42, cache: cache, now: clock)
             precondition(try! toast(cache).percentage == 65)
-            _ = try! enqueueBrightnessAdjustment(direction: -1, displayID: 42, cache: cache, now: clock)
+            _ = try! enqueueBrightnessAdjustment(by: -5, displayID: 42, cache: cache, now: clock)
             injected = true
         }
         clock += 0.01
@@ -129,16 +146,44 @@ case "debounce":
 
     // New burst previews immediately, but rebases on the actual OSD value (20%).
     clock = 102
-    let nextBurst = try enqueueBrightnessAdjustment(direction: -1, displayID: 42, cache: cache, now: clock)!
+    let nextBurst = try enqueueBrightnessAdjustment(by: -5, displayID: 42, cache: cache, now: clock)!
     precondition(try! toast(cache).percentage == 55)
     try applyBrightnessAdjustments(displayID: 42, cache: cache, lease: nextBurst,
                                    read: { Brightness(current: 20, maximum: 100) },
                                    write: { writes.append($0) }, now: { clock }, wait: { clock += 0.01 })
     precondition(writes == [60, 15])
 
+    // The next burst starts with a cached preview of 15%. Both deltas survive
+    // a preference change during the initial read.
+    setPreferences(step: 10, showToast: true)
+    let mixed = try enqueueBrightnessAdjustment(by: BrightnessPreferences.step(for: "up"),
+                                                displayID: 42, cache: cache, now: clock)!
+    precondition(try! toast(cache).percentage == 25)
+    try applyBrightnessAdjustments(displayID: 42, cache: cache, lease: mixed, read: {
+        setPreferences(step: 2, showToast: true)
+        _ = try enqueueBrightnessAdjustment(by: BrightnessPreferences.step(for: "down"),
+                                            displayID: 42, cache: cache, now: clock)
+        precondition(try! toast(cache).percentage == 23)
+        setPreferences(step: 1, showToast: true)
+        return Brightness(current: 60, maximum: 200)
+    }, write: { precondition($0 == 76) }, now: { clock }, wait: { clock += 0.01 })
+    precondition(try! toast(cache).percentage == 38)
+
+    let silent = try directory("silent")
+    setPreferences(step: 1, showToast: false)
+    let silentLease = try enqueueBrightnessAdjustment(by: BrightnessPreferences.step(for: "down"),
+                                                      displayID: 42, cache: silent, now: clock)!
+    try applyBrightnessAdjustments(displayID: 42, cache: silent, lease: silentLease,
+                                   read: { Brightness(current: 70, maximum: 100) },
+                                   write: { precondition($0 == 69) }, now: { clock }, wait: { clock += 0.01 })
+    let silentState = try BrightnessAdjustmentPaths(cache: silent, displayID: 42).load()
+    precondition(!silentState.pending && silentState.confirmed?.current == 69)
+    precondition(!FileManager.default.fileExists(atPath: BrightnessToastPaths(directory: silent, displayID: 42).state.path))
+    setPreferences(step: 5, showToast: true)
+
     let bounds = try directory("bounds")
-    let bounding = try enqueueBrightnessAdjustment(direction: 1, displayID: 42, cache: bounds, now: clock)!
-    _ = try enqueueBrightnessAdjustment(direction: -1, displayID: 42, cache: bounds, now: clock)
+    let bounding = try enqueueBrightnessAdjustment(by: 5, displayID: 42, cache: bounds, now: clock)!
+    _ = try enqueueBrightnessAdjustment(by: -5, displayID: 42, cache: bounds, now: clock)
     var boundaryWrites: [UInt16] = []
     try applyBrightnessAdjustments(displayID: 42, cache: bounds, lease: bounding,
                                    read: { Brightness(current: 100, maximum: 100) },
@@ -147,13 +192,13 @@ case "debounce":
 
     let inflight = try directory("inflight")
     var concurrentWrites: [UInt16] = []
-    let inFlight = try enqueueBrightnessAdjustment(direction: 1, displayID: 42, cache: inflight, now: clock)!
+    let inFlight = try enqueueBrightnessAdjustment(by: 5, displayID: 42, cache: inflight, now: clock)!
     try applyBrightnessAdjustments(displayID: 42, cache: inflight, lease: inFlight,
                                    read: { Brightness(current: 50, maximum: 100) }, write: { value in
         concurrentWrites.append(value)
         if concurrentWrites.count == 1 {
             clock += 0.05
-            _ = try enqueueBrightnessAdjustment(direction: -1, displayID: 42, cache: inflight, now: clock)
+            _ = try enqueueBrightnessAdjustment(by: -5, displayID: 42, cache: inflight, now: clock)
             precondition(try! toast(inflight).percentage == 50)
             // A competing worker exits without touching hardware or stealing the newer input.
             precondition(try! BrightnessWorkerLease(claiming: BrightnessAdjustmentPaths(cache: inflight, displayID: 42).owner) == nil)
@@ -165,7 +210,7 @@ case "debounce":
 
     let failed = try directory("failed")
     var failureReads = 0
-    let firstFailure = try enqueueBrightnessAdjustment(direction: 1, displayID: 42, cache: failed, now: clock)!
+    let firstFailure = try enqueueBrightnessAdjustment(by: 5, displayID: 42, cache: failed, now: clock)!
     do {
         try applyBrightnessAdjustments(displayID: 42, cache: failed, lease: firstFailure, read: {
             failureReads += 1
@@ -177,7 +222,7 @@ case "debounce":
     precondition(try! toast(failed).failed == true)
     precondition(try! toast(failed).pending == false)
     precondition(try! toast(failed).percentage == 48)
-    let retry = try enqueueBrightnessAdjustment(direction: -1, displayID: 42, cache: failed, now: clock)!
+    let retry = try enqueueBrightnessAdjustment(by: -5, displayID: 42, cache: failed, now: clock)!
     try applyBrightnessAdjustments(displayID: 42, cache: failed, lease: retry,
                                    read: { Brightness(current: 48, maximum: 100) },
                                    write: { precondition($0 == 43) }, now: { clock }, wait: { clock += 0.01 })
@@ -187,10 +232,10 @@ case "abandoned":
     let cache = URL(fileURLWithPath: testArguments[1], isDirectory: true)
     try FileManager.default.createDirectory(at: cache, withIntermediateDirectories: true)
     // A worker dies before acknowledging "up"; a new "down" must act on the hardware reading.
-    var owner = try enqueueBrightnessAdjustment(direction: 1, displayID: 99, cache: cache, now: 100)
+    var owner = try enqueueBrightnessAdjustment(by: 5, displayID: 99, cache: cache, now: 100)
     precondition(owner != nil)
     owner = nil
-    let fresh = try enqueueBrightnessAdjustment(direction: -1, displayID: 99, cache: cache, now: 100.1)!
+    let fresh = try enqueueBrightnessAdjustment(by: -5, displayID: 99, cache: cache, now: 100.1)!
     var writes: [UInt16] = []
     try applyBrightnessAdjustments(displayID: 99, cache: cache, lease: fresh,
                                   read: { Brightness(current: 80, maximum: 100) },
@@ -198,7 +243,7 @@ case "abandoned":
     precondition(writes == [75])
 case "enqueue":
     let cache = URL(fileURLWithPath: testArguments[1], isDirectory: true)
-    if let lease = try enqueueBrightnessAdjustment(direction: 1, displayID: 42, cache: cache) {
+    if let lease = try enqueueBrightnessAdjustment(by: 5, displayID: 42, cache: cache) {
         try launchInBackground(executable: CommandLine.arguments[0], arguments: ["apply-mock", cache.path],
                                logPath: cache.appendingPathComponent("worker.log").path, workerFD: lease.fd)
         withExtendedLifetime(lease) {}

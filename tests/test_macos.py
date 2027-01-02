@@ -103,8 +103,10 @@ class MacOSTests(unittest.TestCase):
                             ROOT / "src" / module, *dependencies, main, "-o", executable], check=True)
             return executable
 
-        cls.harness = compile_helpers("move-window-display.swift", "helpers.swift", ROOT / "src/FinderFormWindow.swift")
-        cls.brightness_harness = compile_helpers("display-brightness.swift", "brightness-helpers.swift")
+        cls.harness = compile_helpers("move-window-display.swift", "helpers.swift", ROOT / "src/FinderFormWindow.swift",
+                                      ROOT / "src/SettingsCapsLockWindow.swift")
+        cls.brightness_harness = compile_helpers("display-brightness.swift", "brightness-helpers.swift",
+                                                 ROOT / "src/SettingsCapsLockBrightness.swift")
         cls.receiver = cls.directory / "receiver"
         subprocess.run(["swiftc", "-warnings-as-errors", ROOT / "src/CommandSocket.swift",
                         ROOT / "tests/socket/main.swift", "-o", cls.receiver], check=True)
@@ -268,7 +270,7 @@ class MacOSTests(unittest.TestCase):
                     command = "brightness" if key in ("f1", "f2") else "window"
                     self.assertEqual(event["send_user_command"],
                                      {"payload": {"command": command, "action": actions[key]}})
-                    self.assertIn({"name": "caps_lock pressed", "type": "variable_if", "value": 1},
+                    self.assertIn({"name": "dog.caps_lock_pressed", "type": "variable_if", "value": 1},
                                   m["conditions"])
                     self.assertEqual(m["to"][0]["set_variable"], {"name": "dog.toggle_armed", "value": 0})
         self.assertCountEqual(keys, actions.keys())
@@ -599,7 +601,7 @@ class MacOSTests(unittest.TestCase):
             assets.mkdir()
             config = d / "karabiner.json"
             source = ROOT / "Karabiner-Elements.json"
-            old = {"description": "former Dog rule", "manipulators": []}
+            old = dict(json.loads(source.read_text())["rules"][1], description="former Dog rule")
             custom = {"description": "other", "manipulators": []}
             (assets / "dog.json").write_text(json.dumps(dict(json.loads(source.read_text()), rules=[old])))
             profiles = [{"complex_modifications": {"rules": [old, custom]}} for _ in range(2)]
@@ -763,4 +765,5 @@ class MacOSTests(unittest.TestCase):
 
 
 if __name__ == "__main__":
+    from test_capslock_rules import CapsLockRuleTests
     unittest.main(verbosity=2)

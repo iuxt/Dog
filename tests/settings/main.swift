@@ -97,6 +97,116 @@ func pressSettingsButton(_ title: String, in window: NSWindow, role: NSAccessibi
 }
 
 @MainActor
+func checkCapsLock(_ settings: SettingsController, in window: NSWindow) {
+    let model = settings.capsLock
+    let path = ProcessInfo.processInfo.environment["DOG_KARABINER_CONFIG"]!
+    let file = URL(fileURLWithPath: path)
+    precondition(file.deletingLastPathComponent() == Bundle.main.bundleURL.deletingLastPathComponent())
+    let initial = try! Data(contentsOf: file)
+    precondition(model.profile == nil && settings.capsLockTab == .shortcuts)
+    settings.page = .capsLock
+    waitForUI { model.profile != nil && !model.busy }
+    precondition(model.profile?.profile == "Test" && model.profile?.status == .missing)
+    precondition(model.draft.keys.count == 18 && model.draft.groups.count == 7 && !model.changed)
+    let original = model.draft
+    pressSettingsButton("修改键位：向左移动光标", in: window)
+    waitForUI { window.attachedSheet?.contentView != nil }
+    let sheet = window.attachedSheet!
+    pressSettingsButton("J", in: sheet)
+    pressSettingsButton("交换键位", in: sheet)
+    waitForUI { window.attachedSheet == nil }
+    precondition(model.draft.keys["h"] == "j" && model.draft.keys["j"] == "h")
+    model.draft.alone = "escape"
+    model.draft.log = false
+    model.draft.groups["move"] = false
+    model.draft.excluded = ["com.apple.Terminal"]
+    model.draft.assign("f16", to: "g")
+    model.draft.assign("f17", to: "f2")
+    let edited = model.draft
+    settings.capsLockTab = .window
+    waitForUI { settingsButton("打开系统设置…", in: window) != nil }
+    settings.capsLockTab = .brightness
+    pressSettingsButton("提高预览亮度", in: window)
+    settings.page = .general
+    RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+    settings.page = .capsLock
+    waitForUI { settingsButton("降低预览亮度", in: window) != nil }
+    precondition(model.changed && model.draft == edited && (try! Data(contentsOf: file)) == initial)
+    settings.capsLockTab = .shortcuts
+    pressSettingsButton("应用到当前配置", in: window)
+    waitForUI { !model.busy && model.profile?.status == .current }
+    precondition(!model.changed && model.error == nil)
+    precondition(try! Data(contentsOf: URL(fileURLWithPath: path + ".dog.backup")) == initial)
+    pressSettingsButton("重新载入配置", in: window)
+    waitForUI { !model.busy }
+    precondition(model.draft == edited && model.profile?.settings == edited)
+    model.draft.reset()
+    precondition(model.draft == original)
+    // An external edit between inspection and apply cannot be silently overwritten.
+    var modified = try! Data(contentsOf: file)
+    modified.append(10)
+    try! modified.write(to: file)
+    model.apply()
+    waitForUI { !model.busy }
+    precondition(model.error != nil && model.changed && model.draft == original)
+    precondition(try! Data(contentsOf: file) == modified)
+    model.discardChanges()
+    waitForUI { !model.busy }
+    precondition(model.draft == edited && model.error == nil && !model.changed)
+    model.refresh()
+    model.draft.excluded.append("org.example.New")
+    waitForUI { !model.busy }
+    precondition(model.draft.excluded.last == "org.example.New" && model.changed)
+    model.discardChanges()
+    waitForUI { !model.busy }
+    try! FileManager.default.removeItem(at: file)
+    model.refresh()
+    waitForUI { !model.busy }
+    precondition(model.error != nil && model.profile == nil)
+    precondition(!FileManager.default.fileExists(atPath: path))
+    try! modified.write(to: file)
+    pressSettingsButton("重新载入配置", in: window)
+    waitForUI { !model.busy && model.profile != nil }
+    precondition(model.draft == edited && model.error == nil)
+
+    // Switching profiles while editing must not transfer the draft to Other.
+    let active = Notification(name: NSApplication.didBecomeActiveNotification)
+    var config = try! JSONSerialization.jsonObject(with: modified) as! [String: [[String: Any]]]
+    config["profiles"]![0]["selected"] = false
+    config["profiles"]![1]["selected"] = true
+    let switched = try! JSONSerialization.data(withJSONObject: config)
+    model.draft.alone = "none"
+    let draft = model.draft
+    try! switched.write(to: file)
+    settings.applicationDidBecomeActive(active)
+    precondition(!model.busy && model.changed && model.draft == draft && model.profile?.profile == "Test")
+    pressSettingsButton("撤销更改", in: window)
+    waitForUI { !model.busy && model.profile?.profile == "Other" }
+    precondition(model.draft == original && !model.changed && model.profile?.status == .missing)
+    precondition(try! Data(contentsOf: file) == switched)
+
+    // Manually reversing the last edit must also resume the deferred refresh.
+    model.draft.log = false
+    try! modified.write(to: file)
+    settings.applicationDidBecomeActive(active)
+    precondition(!model.busy && !model.draft.log && model.changed && model.profile?.profile == "Other")
+    model.draft.log = true
+    waitForUI { !model.busy && model.profile?.profile == "Test" }
+    precondition(!model.changed && model.draft == edited && model.error == nil)
+    precondition(try! Data(contentsOf: file) == modified)
+
+    // A key editor has a local selection even before it changes the model.
+    pressSettingsButton("修改键位：向左移动光标", in: window)
+    waitForUI { window.attachedSheet?.contentView != nil }
+    try! switched.write(to: file)
+    settings.applicationDidBecomeActive(active)
+    precondition(!model.busy && model.profile?.profile == "Test")
+    pressSettingsButton("取消", in: window.attachedSheet!)
+    waitForUI { window.attachedSheet == nil && !model.busy && model.profile?.profile == "Other" }
+    precondition(!model.changed && model.draft == original && (try! Data(contentsOf: file)) == switched)
+}
+
+@MainActor
 func checkToolWindow(_ window: NSWindow) {
     precondition(!window.isOpaque && window.titlebarAppearsTransparent && window.styleMask.contains(.fullSizeContentView))
     precondition((window.contentView as? NSVisualEffectView)?.blendingMode == .behindWindow)
@@ -625,7 +735,8 @@ MainActor.assumeIsolated {
     _ = settings.applicationShouldHandleReopen(app, hasVisibleWindows: false)
     precondition(settings.page == .general)
     let window = app.windows.first { $0.isVisible && $0.styleMask.contains(.closable) }!
-    precondition(SettingsPage.tools == [.finder, .archive, .pgp])
+    precondition(SettingsPage.tools == [.capsLock, .finder, .archive, .pgp])
+    precondition(CapsLockTab.allCases.map(\.rawValue) == ["快捷键", "窗口", "亮度"])
     precondition(SettingsPage.primary == [.general, .about])
     precondition(FinderTab.allCases.map(\.rawValue) == ["扩展与显示", "菜单项目", "文件模板"])
     precondition(ArchiveTab.allCases.map(\.rawValue) == ["压缩偏好", "快捷操作", "文件关联"])
@@ -646,6 +757,7 @@ MainActor.assumeIsolated {
     waitForUI { settingsButton("设置…", in: window) != nil }
     precondition(settingsButton("检查更新…", in: window) == nil)
     pressSettingsButton("设置…", in: window)
+    checkCapsLock(settings, in: window)
     settings.page = .archive
     defaults.set(true, forKey: "archiveExcludeFiles")
     renderSettings()

@@ -40,9 +40,11 @@ struct Brightness: Equatable, Codable {
         return min(100, max(0, Int((Double(current) / Double(maximum) * 100).rounded())))
     }
 
-    func adjusted(direction: Int) -> UInt16 {
-        let step = max(1, Int((Double(maximum) * 0.05).rounded()))
-        return UInt16(min(Int(maximum), max(0, Int(current) + direction * step)))
+    func adjusted(by points: Int) -> Brightness {
+        let change = max(-100, min(100, points))
+        let units = max(1, Int((Double(maximum) * Double(abs(change)) / 100).rounded()))
+        let value = UInt16(clamping: Int(current) + change.signum() * units)
+        return Brightness(current: min(maximum, value), maximum: maximum)
     }
 }
 
@@ -252,6 +254,7 @@ struct BrightnessToastPaths {
 
 /// Reuse the viewer instead of launching an AppKit process per key.
 func launchBrightnessToastIfNeeded(displayID: UInt32, cache: URL) throws {
+    guard BrightnessPreferences.showToast else { return }
     let paths = BrightnessToastPaths(directory: cache, displayID: displayID)
     let gate = try acquireBrightnessLock(at: paths.gate)
     defer { close(gate) }
@@ -315,7 +318,8 @@ let brightnessSettleDelay: Double = 1.0
 struct BrightnessAdjustmentState: Codable {
     var confirmed: Brightness?
     var target: Brightness?
-    // Preserve key order at the boundaries: up, down at 100% must end at 95%.
+    // Each signed step is captured at key press. Keep the order for clamping and
+    // replay the same steps if preferences change during a hardware read.
     var directions: [Int] = []
     var revision: UInt64 = 0
     var completedRevision: UInt64 = 0
@@ -326,9 +330,7 @@ struct BrightnessAdjustmentState: Codable {
 
     mutating func rebase(on brightness: Brightness?) {
         confirmed = brightness
-        target = directions.reduce(brightness) { value, direction in
-            value.map { Brightness(current: $0.adjusted(direction: direction), maximum: $0.maximum) }
-        }
+        target = brightness.map { directions.reduce($0) { $0.adjusted(by: $1) } }
     }
 }
 
@@ -352,6 +354,7 @@ struct BrightnessAdjustmentPaths {
     // Callers hold gate; DDC is always outside this short critical section.
     func save(_ value: BrightnessAdjustmentState, displayID: UInt32, cache: URL) throws {
         try JSONEncoder().encode(value).write(to: state, options: .atomic)
+        guard BrightnessPreferences.showToast else { return }
         do {
             try showBrightnessToast(value.target, displayID: displayID, cache: cache,
                                     pending: value.pending, failed: value.failed)
@@ -387,7 +390,7 @@ final class BrightnessWorkerLease {
 }
 
 /// Publish the preview before starting or waiting for any monitor I/O.
-func enqueueBrightnessAdjustment(direction: Int, displayID: UInt32, cache: URL,
+func enqueueBrightnessAdjustment(by points: Int, displayID: UInt32, cache: URL,
                                  now requestedTime: Double? = nil) throws -> BrightnessWorkerLease? {
     let paths = BrightnessAdjustmentPaths(cache: cache, displayID: displayID)
     let gate = try acquireBrightnessLock(at: paths.gate)
@@ -401,10 +404,8 @@ func enqueueBrightnessAdjustment(direction: Int, displayID: UInt32, cache: URL,
         state = BrightnessAdjustmentState()
     }
     if !state.pending && now - state.updatedAt > 60 { state.target = nil }
-    state.directions.append(direction)
-    if let target = state.target {
-        state.target = Brightness(current: target.adjusted(direction: direction), maximum: target.maximum)
-    }
+    state.directions.append(points)
+    state.target = state.target?.adjusted(by: points)
     state.revision += 1
     state.updatedAt = now
     state.failed = false
@@ -629,8 +630,9 @@ private final class BrightnessToast {
         gateDeadline = nil
         let state = (try? Data(contentsOf: paths.state)).flatMap { try? JSONDecoder().decode(BrightnessToastState.self, from: $0) }
         let age = state.map { ProcessInfo.processInfo.systemUptime - $0.updatedAt } ?? .infinity
-        guard let state, shouldDisplayToast(age: age, pending: state.pending == true,
-                                            operationIsRunning: brightnessOperationIsRunning(displayID: displayID, cache: cache)),
+        guard BrightnessPreferences.showToast, let state,
+              shouldDisplayToast(age: age, pending: state.pending == true,
+                                 operationIsRunning: brightnessOperationIsRunning(displayID: displayID, cache: cache)),
               let screen = NSScreen.screens.first(where: { screenID($0) == displayID }) else {
             // Release under the publication gate so an update at the deadline
             // either keeps this viewer alive or starts another one.
@@ -711,12 +713,13 @@ final class BrightnessService {
             writeStderr("display-brightness: 没有可调节的外接显示器，请检查鼠标位置")
             return
         }
+        let points = BrightnessPreferences.step(for: direction)
         requests.async { [self] in
             do {
                 try FileManager.default.createDirectory(at: brightnessCache, withIntermediateDirectories: true)
-                let lease = try enqueueBrightnessAdjustment(direction: direction == "up" ? 1 : -1,
-                                                            displayID: id, cache: brightnessCache)
+                let lease = try enqueueBrightnessAdjustment(by: points, displayID: id, cache: brightnessCache)
                 DispatchQueue.main.async { [self] in
+                    guard BrightnessPreferences.showToast else { return }
                     let toast = toasts[id] ?? BrightnessToast(displayID: id, cache: brightnessCache)
                     toasts[id] = toast
                     do { try toast.present() }
@@ -770,7 +773,8 @@ func runBrightnessCLI(_ args: [String]) throws -> Int32 {
             throw BrightnessError("没有可调节的外接显示器，请检查显示器 ID 或鼠标位置")
         }
         try FileManager.default.createDirectory(at: cache, withIntermediateDirectories: true)
-        let lease = try enqueueBrightnessAdjustment(direction: arguments[0] == "up" ? 1 : -1, displayID: id, cache: cache)
+        let points = BrightnessPreferences.step(for: arguments[0])
+        let lease = try enqueueBrightnessAdjustment(by: points, displayID: id, cache: cache)
         let logs = home.appendingPathComponent("Library/Logs/Dog", isDirectory: true)
         try FileManager.default.createDirectory(at: logs, withIntermediateDirectories: true)
         if background, let lease {

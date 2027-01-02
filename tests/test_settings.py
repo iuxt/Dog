@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise the SwiftUI settings with real Sparkle and an isolated preferences domain."""
 from pathlib import Path
+import os
 import platform
 import plistlib
 import shutil
@@ -67,7 +68,8 @@ json.dump(response, sys.stdout)
             subprocess.run(["codesign", "--force", "--sign", "-", pgp], check=True)
             for name in ("AppIcon.icns", "Lake.svg"):
                 shutil.copy(ROOT / "Resources" / name, resources)
-            shutil.copy(ROOT / "THIRD_PARTY_NOTICES.md", resources)
+            for name in ("THIRD_PARTY_NOTICES.md", "sync_rules.py", "Karabiner-Elements.json"):
+                shutil.copy(ROOT / name, resources)
             info = plistlib.loads((ROOT / "Info.plist").read_bytes())
             info["CFBundleIdentifier"] = f"iuxt.dog.settings-test.{uuid.uuid4()}"
             info["CFBundleDisplayName"] = info["CFBundleName"] = "DogSettingsTest"
@@ -88,6 +90,7 @@ json.dump(response, sys.stdout)
                 "swiftc", "-target", target, "-warnings-as-errors", "-F", frameworks,
                 "-framework", "Sparkle", "-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks",
                 *sorted((ROOT / "src").glob("Settings*.swift")), ROOT / "src/FileToolTasks.swift", ROOT / "src/Updates.swift",
+                ROOT / "src/CommandSocket.swift",
                 *sorted((ROOT / "src").glob("Finder*.swift")),
                 *sorted((ROOT / "src/Archive").rglob("*.swift")),
                 *sorted((ROOT / "src/PGP").glob("*.swift")),
@@ -98,7 +101,11 @@ json.dump(response, sys.stdout)
             plugin.parent.mkdir()
             plugin.symlink_to("../MacOS/Dog")
             subprocess.run(["codesign", "--force", "--sign", "-", app], check=True)
-            result = subprocess.run([binary], check=True, timeout=30, text=True, stdout=subprocess.PIPE)
+            config = root / "karabiner.json"
+            config.write_text('{"profiles":[{"name":"Test","selected":true},{"name":"Other"}]}')
+            env = dict(os.environ, DOG_KARABINER_CONFIG=str(config), DOG_KARABINER_ASSETS_DIR=str(root / "assets"),
+                       DOG_SOCKET="/tmp/dog-settings-test.sock")
+            result = subprocess.run([binary], check=True, timeout=40, text=True, stdout=subprocess.PIPE, env=env)
             self.assertIn("Settings tests passed", result.stdout)
             for trigger in ("menu", "queue"):
                 marker = root / trigger

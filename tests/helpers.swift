@@ -23,6 +23,67 @@ case "fullscreen-rollback":
     precondition(ordinaryFrame(initial: normal, fullScreen: false, exitAndWait: { fatalError("Unexpected exit") },
                                readFrame: { fatalError("Unexpected AX read") }) == normal)
 case "geometry":
+    let suite = "iuxt.dog.window-test.\(UUID().uuidString)"
+    let store = UserDefaults(suiteName: suite)!
+    defer { store.removePersistentDomain(forName: suite) }
+    let defaults = WindowPreferences.load(from: store)
+    let area = CGSize(width: 1200, height: 800)
+    precondition(defaults.selectBeforeTiling && defaults.primaryShare == 0.60)
+    func next(_ initial: CGSize, _ preferences: WindowPreferences) -> CGSize {
+        toggleWindowSize(from: initial, in: area, preferences: preferences) { $0 }
+    }
+    precondition(next(area, defaults) == CGSize(width: 600, height: 400))
+    precondition(next(CGSize(width: 600, height: 400), defaults) == CGSize(width: 960, height: 640))
+    store.set(95, forKey: WindowPreferences.largeKey)
+    store.set(40, forKey: WindowPreferences.smallKey)
+    store.set(70, forKey: WindowPreferences.primaryKey)
+    store.set(false, forKey: WindowPreferences.selectionKey)
+    let custom = WindowPreferences.load(from: store)
+    precondition(!custom.selectBeforeTiling && custom.primaryShare == 0.70)
+    precondition(next(CGSize(width: 1138, height: 760), custom) == CGSize(width: 480, height: 320))
+    precondition(next(CGSize(width: 480, height: 318), custom) == CGSize(width: 1140, height: 760))
+    store.set(35, forKey: WindowPreferences.largeKey)
+    store.set(101, forKey: WindowPreferences.primaryKey)
+    let invalid = WindowPreferences.load(from: store)
+    precondition(invalid.large == 80 && invalid.small == 50 && invalid.primary == 60)
+
+    // The clamped small window is closer to 65% than 30%. Each invocation has
+    // only the actual frame, just like a new CLI process or a different window.
+    store.set(65, forKey: WindowPreferences.largeKey)
+    store.set(30, forKey: WindowPreferences.smallKey)
+    let presets = WindowPreferences.load(from: store)
+    let workArea = CGSize(width: 1440, height: 900)
+    let compact = CGSize(width: 432, height: 270)
+    let expanded = CGSize(width: 936, height: 585)
+    let minimum = CGSize(width: 740, height: 565)
+    var attempts: [CGSize] = []
+    func constrained(_ size: CGSize) -> CGSize {
+        attempts = []
+        return toggleWindowSize(from: size, in: workArea, preferences: presets) { requested in
+            attempts.append(requested)
+            return CGSize(width: max(minimum.width, requested.width), height: max(minimum.height, requested.height))
+        }
+    }
+    precondition(constrained(expanded) == minimum && attempts == [compact])
+    precondition(constrained(minimum) == expanded && attempts == [compact, expanded])
+    precondition(constrained(CGSize(width: 865, height: 580)) == minimum && attempts == [compact])
+    precondition(toggleWindowSize(from: minimum, in: workArea, preferences: presets) { $0 } == compact)
+    precondition(toggleWindowSize(from: minimum, in: CGSize(width: 2880, height: 1800),
+                                  preferences: presets) { $0 } == CGSize(width: 1872, height: 1170))
+    precondition(toggleWindowSize(from: minimum, in: workArea, preferences: defaults) { $0 }
+                 == CGSize(width: 1152, height: 720))
+    let maximum = CGSize(width: 610, height: 360)
+    let shrunk = toggleWindowSize(from: maximum, in: workArea, preferences: presets) { requested in
+        CGSize(width: min(maximum.width, requested.width), height: min(maximum.height, requested.height))
+    }
+    precondition(shrunk == compact)
+    attempts = []
+    let fixed = toggleWindowSize(from: minimum, in: workArea, preferences: presets) { requested in
+        attempts.append(requested)
+        return minimum
+    }
+    precondition(fixed == minimum && attempts == [compact, expanded])
+
     let large = CGRect(x: -2560, y: -200, width: 2560, height: 1400)
     let small = CGRect(x: 0, y: 25, width: 1440, height: 875)
     assert(fillsVisibleFrame(large, in: large))
@@ -102,6 +163,15 @@ case "tiling":
     precondition(mainAndSecondary[0] == CGRect(x: -1440, y: -105, width: 819, height: 851))
     precondition(mainAndSecondary[1] == CGRect(x: -621, y: -105, width: 546, height: 426))
     precondition(mainAndSecondary[2] == CGRect(x: -621, y: 321, width: 546, height: 425))
+    let custom = applyTileLayout([0, 1, 2], in: area, primaryShare: 0.70,
+                                 place: { _, frame in .placed(frame) }, restore: { _ in false })!
+    precondition(abs(custom[0].1.width - 955.5) <= 0.5)
+    precondition(custom[1].1.width == area.width - custom[0].1.width && custom[2].1.width == custom[1].1.width)
+    var constrained = limits
+    constrained[1].width = 550
+    let adjusted = tileFrames(for: [0, 1, 2], in: area, limits: constrained, primaryShare: 0.70)!
+    precondition(adjusted[0].width == 815 && adjusted[1].width == 550 && adjusted[2].width == 550)
+    precondition(tileFrames(for: [0, 1], in: area, limits: limits, primaryShare: 0.70) == split)
     let grid = tileFrames(for: [0, 1, 2, 3], in: area, limits: limits)!
     precondition(grid[0].minX == area.minX && grid[0].minY == area.minY)
     precondition(grid[3].maxX == area.maxX && grid[3].maxY == area.maxY)

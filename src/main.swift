@@ -70,7 +70,8 @@ private final class ShortcutService {
                 }
                 if case .tile = command {
                     guard let display = shortcutTilingDisplay() else { return }
-                    _ = performWindowCommand(command, expectedWindow: nil, expectedDisplay: display)
+                    let tile = Command.tile(select: WindowPreferences.current.selectBeforeTiling)
+                    _ = performWindowCommand(tile, expectedWindow: nil, expectedDisplay: display, fromShortcut: true)
                 } else {
                     guard let pid, let window = focusedWindow(), let id = WindowIdentity.capture(window),
                           id.pid == pid, ProcessInfo.processInfo.systemUptime < deadline else { return }
@@ -120,22 +121,7 @@ private func serve(asApp: Bool) throws {
 }
 
 private func syncRules() throws -> Int32 {
-    guard let script = Bundle.main.url(forResource: "sync_rules", withExtension: "py"),
-          let rules = Bundle.main.url(forResource: "Karabiner-Elements", withExtension: "json") else {
-        throw ServiceError("请使用 Dog.app 内的程序同步规则")
-    }
-    let env = ProcessInfo.processInfo.environment
-    let folder = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/karabiner")
-    let config = env["DOG_KARABINER_CONFIG"] ?? folder.appendingPathComponent("karabiner.json").path
-    let assets = env["DOG_KARABINER_ASSETS_DIR"] ??
-        folder.appendingPathComponent("assets/complex_modifications").path
-    guard FileManager.default.fileExists(atPath: config) else {
-        throw ServiceError("请先启动一次 Karabiner-Elements，找不到配置：\(config)")
-    }
-    try FileManager.default.createDirectory(atPath: assets, withIntermediateDirectories: true)
-    let process = Process()
-    process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
-    process.arguments = ["-I", script.path, rules.path, assets, config, CommandSocket.defaultPath]
+    let process = try KarabinerSync.process()
     try process.run()
     process.waitUntilExit()
     return process.terminationStatus
