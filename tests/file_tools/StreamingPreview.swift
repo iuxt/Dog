@@ -21,7 +21,9 @@ func testStreamingPreview(in root: URL) async throws {
     let log = entries.first { $0.name == "large.log" }!
     precondition(log.size > ArchiveBrowserService.previewLimit)
     let preview = try await ArchivePreparedPreview.prepare(zip, entry: log, password: nil)
-    guard case let .text(text, note) = preview.content else { fatalError("missing log") }
+    guard case let .text(sourceText, note) = preview.content else { fatalError("missing log") }
+    let text = sourceText.text
+    precondition(sourceText.truncated && sourceText.encoding == "UTF-8")
     precondition(preview.data == nil && note != nil && text.utf8.count == limit - 1)
     precondition(text.contains("中") && !text.contains("�"))
     try await testFullQuickLook(zip, large: log, clipped: entries.first { $0.name == "notes.txt" }!)
@@ -56,7 +58,7 @@ func testStreamingPreview(in root: URL) async throws {
         let entry = try await ArchiveReader.list(url, password: password)[0]
         let preview = try await ArchivePreparedPreview.prepare(url, entry: entry, password: password)
         guard case let .text(value, note) = preview.content else { fatalError("missing clipped log") }
-        precondition(preview.data == nil && value.utf8.count == limit && note != nil)
+        precondition(preview.data == nil && value.text.utf8.count == limit && note != nil)
         if password != nil {
             do {
                 _ = try await ArchivePreparedPreview.prepare(url, entry: entry, password: "wrong")
@@ -112,7 +114,7 @@ private func testQuickLookSource(in root: URL) async throws {
     model.selection = "version.txt"
     try await waitForBrowser { !model.previewing }
     guard case let .text(text, _)? = model.preview?.content else { fatalError("missing version A") }
-    precondition(text.first == "A" && model.preview?.data == nil)
+    precondition(text.text.first == "A" && model.preview?.data == nil)
 
     // Same archive path, member name and size. Quick Look must not silently
     // switch to another version when it needs to re-read a clipped preview.
@@ -143,7 +145,7 @@ private func testQuickLookSource(in root: URL) async throws {
     model.openQuickLook()
     try await waitForBrowser { !model.previewing }
     guard case let .text(updated, note)? = model.preview?.content else { fatalError("missing updated preview") }
-    precondition(note != nil && updated.utf8.count == ArchivePreviewText.limit && updated.first == "B")
+    precondition(note != nil && updated.text.utf8.count == ArchivePreviewText.limit && updated.text.first == "B")
     let full = try Data(contentsOf: model.quickLookURL!)
     precondition(full == bytes)
     model.dismissQuickLook()

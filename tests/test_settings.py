@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise the SwiftUI settings with real Sparkle and an isolated preferences domain."""
 from pathlib import Path
+import base64
 import os
 import platform
 import plistlib
@@ -12,6 +13,7 @@ import time
 import unittest
 import uuid
 import zipfile
+import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -104,7 +106,20 @@ json.dump(response, sys.stdout)
             (contents / "Info.plist").write_bytes(plistlib.dumps(info))
             with zipfile.ZipFile(root / "Test.ZIP", "w") as fixture:
                 fixture.writestr("folder/hello.txt", "Dog archive preview")
-                fixture.writestr("table.csv", "Name,Count\nDog,2")
+                fixture.writestr("table.csv", 'Name,Count\n"Dog\nApp",2')
+                # One black 16x16 H.264 frame, no audio. Exercise the actual AVPlayer preview.
+                fixture.writestr("video.mp4", zlib.decompress(base64.b64decode("""
+                    eNpjYGBQSCupLMgszs9lYGBiANFAbJRYlmyYW2BiyMDAwJFWlJoKpGVyUxJLgLRAakcLg+j/f99P
+                    vj+w7PXt+41AfR9y8/PLgHI5uWUZKQwogPkFGDMygBACMKKqQuc7MOAFTEBkX1KUmA1kx5Rkg+1k
+                    xjQNZDd+e7DaKwDFDAwqqSklxSC/p+YUlyB0QM0F62XcnpuSmQhkKOSmoPvdAYxDj4A5uhkpOUUw
+                    mbLMlFRklWFAfr5HYl5KTipIDWNSbmZeGpAhUpYLNhTZmSopEDmZlKLUNCRv8JQW5ShA2IxKxSVJ
+                    OUD2vuKS4hQkNetAEYsjKECeFmDwANIeMBU8PkD1CjmZSRVGZibYIkLi/38gaQJU5cyYwsD1/yGD
+                    eDqQXnMz7oALKEpYQASHjce0CEYGtozXj08rHfj74wfYroLE4gKoK0BYJKmkCBbEC2CmF5eAg58B
+                    oQ4cQTJAXyWjiiPMAcpVQeVEEGLJ+UjqDYDYtjSlBBRtprmpYBoEFJGjCBitRYkFBTnI3uXIBKYD
+                    AIBIc3s=
+                """)))
+            with zipfile.ZipFile(root / "Nested.zip", "w") as nested:
+                nested.writestr("a/" * 20 + "leaf.txt", "Deeply nested file")
             for name in ("first.txt", "second.txt"):
                 (root / name).write_text("Encrypted preview fixture")
             subprocess.run(["/usr/bin/zip", "-q", "-P", "fixture", "locked.zip", "first.txt", "second.txt"],
@@ -122,7 +137,7 @@ json.dump(response, sys.stdout)
                 *sorted((ROOT / "src").glob("Finder*.swift")),
                 *sorted((ROOT / "src/Archive").rglob("*.swift")),
                 *sorted((ROOT / "src/PGP").glob("*.swift")),
-                ROOT / "tests/settings/main.swift", "-o", binary,
+                *sorted((ROOT / "tests/settings").glob("*.swift")), "-o", binary,
             ], check=True)
             # Let the signed test executable act as both peers of the Finder socket.
             plugin = contents / "PlugIns/DogFinder.appex"

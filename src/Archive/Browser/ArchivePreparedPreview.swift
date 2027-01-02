@@ -3,15 +3,22 @@ import ImageIO
 import PDFKit
 import UniformTypeIdentifiers
 
+struct ArchivePreviewImage {
+    let thumbnail: CGImage
+    let format: String
+    let width: Int
+    let height: Int
+}
+
 /// Only complete, reusable bytes can be passed to system Quick Look.
 /// A clipped prefix is released once it has been converted to display content.
 struct ArchivePreparedPreview: Identifiable {
     enum Content {
         case empty
-        case text(String, note: String? = nil)
-        case table(ArchivePreviewTable, source: String, truncated: Bool)
+        case text(ArchivePreviewText, note: String? = nil)
+        case table(ArchivePreviewTable, source: ArchivePreviewText)
         case binary(String, note: String)
-        case image(CGImage)
+        case image(ArchivePreviewImage)
         case pdf(PDFDocument)
         case media(String, Data, ArchiveMediaRegion?)
         case unavailable(String)
@@ -86,7 +93,7 @@ struct ArchivePreparedPreview: Identifiable {
         }
         if ArchiveMediaPreview.supports(ext) { return .media(ext, data, nil) }
         if let text = try ArchiveOfficePreview.text(data, extension: ext) {
-            return .text(text, note: "仅显示文档文字")
+            return .text(ArchivePreviewText(text), note: "仅显示文档文字")
         }
         if let image = thumbnail(data) { return .image(image) }
         return try textOrBinary(data, name: name, partial: false)
@@ -94,13 +101,13 @@ struct ArchivePreparedPreview: Identifiable {
 
     private static func textOrBinary(_ data: Data, name: String, partial: Bool) throws -> Content {
         try Task.checkCancellation()
-        if let (text, truncated) = ArchivePreviewText.decode(data, name: name, partial: partial) {
+        if let source = ArchivePreviewText.decode(data, name: name, partial: partial) {
             let ext = (name as NSString).pathExtension.lowercased()
             if ["csv", "tsv"].contains(ext),
-               let table = try ArchivePreviewTable(text, separator: ext == "csv" ? "," : "\t", truncated: truncated) {
-                return .table(table, source: text, truncated: truncated)
+               let table = try ArchivePreviewTable(source.text, separator: ext == "csv" ? "," : "\t", truncated: source.truncated) {
+                return .table(table, source: source)
             }
-            return .text(text, note: truncated ? "仅显示开头部分（最多 2 MiB）" : nil)
+            return .text(source, note: source.truncated ? "仅显示开头部分（最多 2 MiB）" : nil)
         }
         return binaryPreview(data, partial: partial)
     }
@@ -118,17 +125,25 @@ struct ArchivePreparedPreview: Identifiable {
         return .binary(lines.joined(separator: "\n"), note: note)
     }
 
-    private static func thumbnail(_ data: Data) -> CGImage? {
+    private static func thumbnail(_ data: Data) -> ArchivePreviewImage? {
         // Use the detected type so images without an extension work too. Keep
         // vector markup as source text and let PDFKit handle PDF documents.
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
               let identifier = CGImageSourceGetType(source), let type = UTType(identifier as String),
               type.conforms(to: .image), !type.conforms(to: .svg) else { return nil }
-        return CGImageSourceCreateThumbnailAtIndex(source, 0, [
+        guard let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
             kCGImageSourceShouldCacheImmediately: true,
             kCGImageSourceThumbnailMaxPixelSize: 1_600,
-        ] as CFDictionary)
+        ] as CFDictionary) else { return nil }
+        // The thumbnail is already oriented. Report the original pixel dimensions in that orientation.
+        let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
+        let rotated = (5...8).contains(properties?[kCGImagePropertyOrientation] as? Int ?? 1)
+        let width = properties?[rotated ? kCGImagePropertyPixelHeight : kCGImagePropertyPixelWidth] as? Int
+        let height = properties?[rotated ? kCGImagePropertyPixelWidth : kCGImagePropertyPixelHeight] as? Int
+        let format = type == .jpeg ? "JPEG" : type.preferredFilenameExtension?.uppercased() ?? ""
+        return ArchivePreviewImage(thumbnail: thumbnail, format: format,
+            width: width ?? thumbnail.width, height: height ?? thumbnail.height)
     }
 }

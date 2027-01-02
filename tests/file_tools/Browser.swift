@@ -28,7 +28,8 @@ func testArchiveBrowser(in root: URL) async throws {
         precondition(entry.encrypted == operation.isEncryptedCompression)
         let preview = try await ArchivePreparedPreview.prepare(url, entry: entry, password: password)
         guard case let .text(value, nil) = preview.content else { fatalError("missing text preview") }
-        precondition(value == String(decoding: text, as: UTF8.self) && preview.data == text)
+        precondition(value.text == String(decoding: text, as: UTF8.self) && preview.data == text)
+        precondition(value.encoding == "UTF-8" && value.lines.count == 1)
         if operation == .zip {
             try await testQuickLook(url, entry: entry, data: text)
             let large = ArchiveEntry(path: entry.path, size: Int64(ArchiveBrowserService.previewLimit) + 1, isDirectory: false)

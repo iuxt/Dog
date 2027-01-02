@@ -13,6 +13,11 @@ func testPreviewText() throws {
     }
     let chinese = Data([0xc4, 0xe3, 0xba, 0xc3])
     precondition(ArchivePreviewText.decode(chinese, name: "旧文件.TXT")?.text == "你好")
+    precondition(ArchivePreviewText.decode(chinese, name: "旧文件.TXT")?.encoding == "GB18030")
+    let lines = ArchiveTextLines("🌲\r\n\n中\rA\u{2028}B\n")
+    precondition(lines.starts == [0, 4, 5, 7, 9])
+    precondition(lines.number(at: 4) == 2 && lines.number(at: 6) == nil)
+    precondition(ArchiveTextLines("").count == 0)
     precondition(ArchivePreviewText.decode(chinese, name: "binary.bin") == nil)
     for bytes: [UInt8] in [[0, 65], [65, 1, 66], [0xff, 0xfe, 65], [0xff, 0xd8, 0xff]] {
         precondition(ArchivePreviewText.decode(Data(bytes), name: "misleading.txt") == nil)

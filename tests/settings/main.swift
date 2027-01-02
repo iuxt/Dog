@@ -294,6 +294,40 @@ func checkPGPResults(in directory: URL) {
 }
 
 @MainActor
+func checkArchiveVideoFocus(_ outline: ArchiveOutline, in window: NSWindow) {
+    waitForUI { outline.numberOfRows == 3 && outline.isEnabled }
+    outline.selectRowIndexes([2], byExtendingSelection: false)
+    waitForUI { outline.model.selection == "video.mp4" && settingsButton("放大查看", in: window) != nil }
+    let previewID = outline.model.preview!.id
+    precondition(window.makeFirstResponder(outline))
+    pressSettingsButton("放大查看", in: window)
+    waitForUI { outline.visibleRect.isEmpty && window.firstResponder !== outline }
+
+    // The same key must leave the enlarged preview intact, then navigate once the list is visible.
+    let up = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.function, .numericPad],
+                             timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                             context: nil, characters: "\u{f700}", charactersIgnoringModifiers: "\u{f700}",
+                             isARepeat: false, keyCode: 126)!
+    window.sendEvent(up)
+    precondition(outline.model.selection == "video.mp4" && outline.model.preview?.id == previewID)
+    pressSettingsButton("退出放大", in: window)
+    waitForUI { !outline.visibleRect.isEmpty && window.firstResponder === outline }
+    precondition(outline.model.preview?.id == previewID)
+
+    // Returning via the toolbar must not take focus from an active search field.
+    pressSettingsButton("放大查看", in: window)
+    waitForUI { outline.visibleRect.isEmpty }
+    pressSettingsButton("搜索", in: window)
+    waitForUI { (window.firstResponder as? NSTextView)?.isFieldEditor == true }
+    let editor = window.firstResponder
+    pressSettingsButton("显示文件列表", in: window)
+    waitForUI { !outline.visibleRect.isEmpty }
+    precondition(window.firstResponder === editor && window.makeFirstResponder(outline))
+    window.sendEvent(up)
+    waitForUI { outline.model.selection == "table.csv" }
+}
+
+@MainActor
 func checkArchivePassword(in directory: URL) {
     let archive = directory.appendingPathComponent("locked.zip")
     FileTools.browse(archive)
@@ -759,8 +793,14 @@ MainActor.assumeIsolated {
     let browser = browsers[0]
     checkToolWindow(browser)
     browser.setContentSize(browser.contentMinSize)
-    waitForUI { firstSubview(ArchiveOutline.self, in: browser.contentView!)?.model.entries.count == 3 }
+    waitForUI { firstSubview(ArchiveOutline.self, in: browser.contentView!)?.model.entries.count == 4 }
     let outline = firstSubview(ArchiveOutline.self, in: browser.contentView!)!
+    waitForUI {
+        outline.tableColumns.filter { !$0.isHidden }.count == 2 &&
+        outline.rect(ofColumn: 1).maxX <= outline.visibleRect.maxX + 1 &&
+        outline.frame.width < browser.contentView!.bounds.width * 0.5
+    }
+    checkArchiveVideoFocus(outline, in: browser)
     outline.model.search = "hello"
     waitForUI { outline.numberOfRows == 1 }
     pressSettingsButton("清空搜索", in: browser)
@@ -771,6 +811,12 @@ MainActor.assumeIsolated {
     waitForUI {
         firstSubview(NSTextView.self, in: browser.contentView!) { $0.string == "Dog archive preview" } != nil
     }
+    let reader = firstSubview(NSTextView.self, in: browser.contentView!) { $0.string == "Dog archive preview" }!
+    let initialSize = reader.font!.pointSize
+    pressSettingsButton("增大字号", in: browser)
+    waitForUI { reader.font?.pointSize == initialSize + 1 }
+    pressSettingsButton("减小字号", in: browser)
+    waitForUI { reader.font?.pointSize == initialSize }
     precondition(outline.model.quickLookURL == nil)
     outline.model.search = "table.csv"
     waitForUI { outline.numberOfRows == 1 && outline.selectedRow == -1 }
@@ -778,13 +824,19 @@ MainActor.assumeIsolated {
     waitForUI {
         firstSubview(NSTableView.self, in: browser.contentView!) { $0.numberOfColumns == 2 && $0.numberOfRows == 2 } != nil
     }
+    let csv = "Name,Count\n\"Dog\nApp\",2"
+    let csvSize = ByteCountFormatter.string(fromByteCount: Int64(csv.utf8.count), countStyle: .file)
+    waitForUI {
+        settingsButton("CSV  ·  UTF-8  ·  原文 3 行  ·  \(csvSize)", in: browser, role: .staticText) != nil &&
+        settingsButton("2 条记录 · 2 列", in: browser, role: .staticText) != nil
+    }
     let mode = firstSubview(NSSegmentedControl.self, in: browser.contentView!) {
         $0.segmentCount == 2 && $0.label(forSegment: 1) == "原文"
     }!
     mode.selectedSegment = 1
     precondition(mode.sendAction(mode.action, to: mode.target))
     waitForUI {
-        firstSubview(NSTextView.self, in: browser.contentView!) { $0.string == "Name,Count\nDog,2" } != nil
+        firstSubview(NSTextView.self, in: browser.contentView!) { $0.string == csv } != nil
     }
     precondition(outline.model.quickLookURL == nil)
     pressSettingsButton("快速查看", in: browser)
@@ -795,6 +847,7 @@ MainActor.assumeIsolated {
     decryptors[0].close()
     waitForUI { !FileManager.default.fileExists(atPath: preview.path) }
     precondition(FileManager.default.fileExists(atPath: archive.path))
+    checkArchiveColumnLayout()
     checkArchivePassword(in: archive.deletingLastPathComponent())
     checkPGPProtection(encrypted, archive)
     checkPGPResults(in: temp)

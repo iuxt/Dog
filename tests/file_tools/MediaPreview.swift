@@ -1,4 +1,5 @@
 import AVFoundation
+import Combine
 
 @MainActor
 func testMediaPreview() async throws {
@@ -17,6 +18,19 @@ func testMediaPreview() async throws {
     wav.append(contentsOf: [64, 31, 0, 0])
     wav.append(Data(repeating: 128, count: 8_000))
     try await checkPlayback(wav, ext: "WAV")
+    // Four extra samples place the endpoint at 1.0005 s, between ticks of a 600 Hz timebase.
+    var fractional = wav
+    fractional[4] += 4  // RIFF chunk length
+    fractional[40] += 4 // PCM data length
+    fractional.append(Data(repeating: 128, count: 4))
+    try await checkPreviewControls(fractional)
+    // A short pulse in the second half should occupy only the corresponding waveform bars.
+    var pulse = wav
+    pulse.replaceSubrange(6_044..<6_244, with: repeatElement(UInt8(224), count: 200))
+    let source = ArchiveMediaSource(data: pulse, fileExtension: "wav")!
+    let peaks = await ArchiveAudioAnalysis.waveform(source.player.currentItem!.asset)
+    precondition(!peaks.isEmpty && peaks.prefix(peaks.count / 2).allSatisfy { $0 == 0 } && peaks.max() == 1)
+    source.stop()
 
     // The same second of silence encoded as little-endian 16-bit PCM.
     let silence = Data(repeating: 0, count: 16_000)
@@ -48,6 +62,35 @@ func testMediaPreview() async throws {
     let skip = Data([0, 0, 2, 0]) + Data("skip".utf8) + Data(repeating: 0, count: 504)
     reject(skip + header + silence)
     reject(Data([0, 0, 0, 8]) + Data("free".utf8) + playlist)
+}
+
+@MainActor
+private func checkPreviewControls(_ wav: Data) async throws {
+    var details = ""
+    let audio = ArchiveMediaPlayback(data: wav, fileExtension: "wav", region: nil) { details = $0 }!
+    try await waitForBrowser { audio.duration > 0 && audio.player.currentItem?.status == .readyToPlay }
+    precondition(audio.isAudio && audio.duration == 1.0005 && details == "0:01")
+    audio.cycleSpeed()
+    audio.toggleMute()
+    precondition(audio.speed == 1.25 && audio.isMuted && audio.player.isMuted && audio.player.rate == 0)
+    audio.skip(5)
+    // Wait for AVPlayer's actual seek result, skipping the optimistic position in seek(to:).
+    var reported = 0.0
+    let observation = audio.$position.dropFirst().sink { reported = $0 }
+    try await waitForBrowser { reported > 0.9 }
+    observation.cancel()
+    precondition(reported == audio.duration && audio.player.rate == 0)
+    audio.togglePlay()
+    try await waitForBrowser { audio.isPlaying && (0.05..<0.8).contains(audio.player.currentTime().seconds) }
+    audio.togglePlay()
+    audio.skip(-5)
+    precondition(audio.position == 0)
+    audio.seek(to: 0.5)
+    audio.seek(to: .nan)
+    precondition(audio.position == 0.5)
+    audio.stop()
+    precondition(audio.player.currentItem == nil)
+    precondition(ArchiveMediaPlayback.time(3672) == "1:01:12")
 }
 
 @MainActor

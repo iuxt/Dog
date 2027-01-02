@@ -6,7 +6,13 @@ struct ArchiveBrowserWindow: View {
     let openArchive: (URL) -> Void
     let close: () -> Void
     @State private var dialog: ArchiveItemDialog?
+    @State private var showsModifiedDate = false
+    @State private var showsKind = false
     @State private var showsCreatedDate = false
+    @State private var expanded = false
+    @State private var listFraction: CGFloat = 0.36
+    @GestureState private var dragWidth: CGFloat = 0
+    @State private var mediaDetails: (id: UUID, text: String)?
     @State private var password: String?
     @FocusState private var passwordFocused: Bool
     @FocusState private var searchFocused: Bool
@@ -18,25 +24,20 @@ struct ArchiveBrowserWindow: View {
     }
 
     var body: some View {
-        VStack(spacing: 12) {
+        VStack(spacing: 0) {
             controls
+            Divider()
             if let error = model.error {
                 failed(error)
             } else {
-                HSplitView {
-                    contents.frame(minWidth: 450, idealWidth: 630)
-                    if model.showsPreview {
-                        preview.frame(minWidth: 280, idealWidth: 440)
-                    }
-                }
-                .clipShape(RoundedRectangle(cornerRadius: ToolGlassGroup.radius))
-                .modifier(ToolGlassGroup(horizontalPadding: 0))
+                split
             }
+            Divider()
             status
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
         .frame(minWidth: 820, minHeight: 440)
+        .ignoresSafeArea(.container, edges: .top)
+        .onChange(of: model.preview?.id) { _ in expanded = false }
         .onAppear { model.load() }
         // Quick Look can move the same password request between the status bar and preview.
         .onChange(of: passwordLocation == nil ? nil : model.selectedIDs) { _ in password = nil }
@@ -48,29 +49,89 @@ struct ArchiveBrowserWindow: View {
         .sheet(item: $dialog) { ArchiveItemSheet(model: model, dialog: $0) }
     }
 
-    private var controls: some View {
-        HStack(spacing: 9) {
-            Button(action: model.reload) { Label("刷新", systemImage: "arrow.clockwise") }
-                .labelStyle(.iconOnly).modifier(ToolGlassButton())
-                .help("刷新").keyboardShortcut("r").disabled(model.busy)
-            search
-                .frame(minWidth: 160, maxWidth: 320)
-                .disabled(model.error != nil)
-            Spacer(minLength: 0)
-            actions
-            Button(action: extractAll) { Label("全部解压", systemImage: "archivebox") }
-                .modifier(ToolGlassButton(prominent: true))
-                .disabled(model.busy || model.error != nil)
-                .help("解压到 " + model.url.deletingLastPathComponent().path + " 下的同名文件夹")
-            Button { model.showsPreview.toggle() } label: {
-                Label(model.showsPreview ? "隐藏预览" : "显示预览", systemImage: "sidebar.right")
-                    .foregroundStyle(model.showsPreview ? Color.accentColor : Color.primary)
+    // Keep the divider position independent of panel visibility. In particular, enlarging a
+    // video must leave the player mounted and preserve the file list's selection and scroll.
+    private var split: some View {
+        GeometryReader { geometry in
+            let width = max(1, geometry.size.width)
+            let clamp: (CGFloat) -> CGFloat = { min(max(0, width - 311), max(280, $0)).rounded() }
+            let initialWidth = clamp(width * listFraction)
+            let listWidth = clamp(initialWidth + dragWidth)
+            let divided = model.showsPreview && !expanded
+            HStack(spacing: 0) {
+                contents
+                    .frame(width: expanded ? 0 : (divided ? listWidth : width))
+                    .clipped().accessibilityHidden(expanded)
+                if model.showsPreview {
+                    if divided { Divider() }
+                    preview
+                }
             }
-            .labelStyle(.iconOnly).modifier(ToolGlassButton())
-            .help(model.showsPreview ? "隐藏预览" : "显示预览")
+            .overlay(alignment: .leading) {
+                if divided {
+                    Color.clear.frame(width: 10).contentShape(Rectangle())
+                        .onHover { over in
+                            if over { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
+                        }
+                        .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .global)
+                            .updating($dragWidth) { drag, delta, _ in delta = drag.translation.width }
+                            .onEnded { drag in
+                                listFraction = clamp(initialWidth + drag.translation.width) / width
+                            })
+                        .accessibilityElement().accessibilityLabel("文件列表宽度")
+                        .accessibilityValue("\(Int(listWidth)) 点")
+                        .accessibilityAdjustableAction { direction in
+                            listFraction = clamp(listWidth + (direction == .increment ? 20 : -20)) / width
+                        }
+                        .offset(x: listWidth - 5)
+                }
+            }
+        }
+    }
+
+    private var chrome: some View {
+        Color(nsColor: .textBackgroundColor).overlay(.primary.opacity(0.032))
+    }
+
+    private var controls: some View {
+        HStack(spacing: 12) {
+            HStack(spacing: 6) {
+                Image(systemName: "doc.zipper")
+                    .font(.system(size: 20, weight: .medium)).foregroundStyle(.orange.gradient)
+                    .frame(width: 24, height: 24).accessibilityHidden(true)
+                Text(verbatim: model.url.lastPathComponent)
+                    .font(.system(size: 15, weight: .semibold)).lineLimit(1).truncationMode(.middle)
+            }
+            .help(model.url.path)
+            Spacer(minLength: 8)
+            Button(action: model.reload) { Label("刷新", systemImage: "arrow.clockwise") }
+                .labelStyle(.iconOnly).buttonStyle(.plain)
+                .help("刷新").keyboardShortcut("r").disabled(model.busy)
+            options
+            Menu {
+                Button("解压所选项目…", action: chooseDestination)
+                    .disabled(model.selectedIDs.isEmpty || !model.selectedEntries.allSatisfy(\.canExtract))
+                Button("全部解压到同名文件夹", action: extractAll)
+            } label: {
+                Label("解压…", systemImage: "tray.and.arrow.down")
+            }
+            .fixedSize().disabled(model.busy || model.error != nil)
+            search.frame(width: 200).disabled(model.error != nil)
+            Button {
+                if expanded { expanded = false }
+                else { model.showsPreview.toggle() }
+            } label: {
+                Label(expanded ? "显示文件列表" : (model.showsPreview ? "隐藏预览" : "显示预览"), systemImage: "sidebar.right")
+                    .font(.system(size: 17))
+                    .foregroundStyle(model.showsPreview ? Color.accentColor : Color.primary)
+                    .frame(width: 30, height: 30).contentShape(Rectangle())
+            }
+            .labelStyle(.iconOnly).buttonStyle(.plain)
+            .help(expanded ? "显示文件列表" : (model.showsPreview ? "隐藏预览" : "显示预览"))
             .keyboardShortcut("p", modifiers: [.command, .shift])
         }
-        .controlSize(.large)
+        .padding(.leading, 88).padding(.trailing, 15).frame(height: 48)
+        .background(chrome)
     }
 
     private var search: some View {
@@ -87,30 +148,31 @@ struct ArchiveBrowserWindow: View {
             }
         }
         .labelStyle(.iconOnly).buttonStyle(.plain)
-        .padding(.horizontal, 11).frame(minHeight: 32)
-        .modifier(ToolGlassCapsule())
+        .padding(.horizontal, 10).frame(height: 30)
+        .background(.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
     }
 
-    private var actions: some View {
-        let buttons = HStack(spacing: 9) {
-            Button { model.chooseFiles(to: "") } label: { Label("添加文件…", systemImage: "doc.badge.plus") }
-                .disabled(!model.canEdit)
-                .help(model.checkingEditability ? "正在检查能否编辑…" :
-                    (model.canEdit ? "添加到根目录" : ArchiveEditor.Failure.readOnly.localizedDescription))
-            Button { model.verify() } label: { Label("校验", systemImage: "checkmark.shield") }
-                .help("校验")
-            Button(action: chooseDestination) { Label("解压所选项目…", systemImage: "folder.badge.plus") }
-                .disabled(model.selectedIDs.isEmpty || !model.selectedEntries.allSatisfy(\.canExtract))
-                .help("解压所选项目…")
+    private var options: some View {
+        Menu {
+            Button("添加文件…") { model.chooseFiles(to: "") }.disabled(!model.canEdit)
+            Button("校验") { model.verify() }.disabled(model.busy)
+            Divider()
+            Button("全部展开") { model.setAllExpanded(true) }.disabled(model.isFiltering)
+            Button("全部折叠") { model.setAllExpanded(false) }.disabled(model.isFiltering)
+            Picker("筛选", selection: $model.filter) {
+                ForEach(ArchiveEntryFilter.allCases, id: \.self) { Text($0.rawValue) }
+            }
+            if ArchiveFormat.suffix(for: model.url) == "zip" { encodingPicker }
+            Divider()
+            Toggle("显示修改时间", isOn: $showsModifiedDate)
+            Toggle("显示种类", isOn: $showsKind)
+            Toggle("显示创建时间", isOn: $showsCreatedDate)
+        } label: {
+            Label("更多操作", systemImage: "ellipsis.circle").labelStyle(.iconOnly)
+                .font(.system(size: 16)).frame(width: 26, height: 28).contentShape(Rectangle())
         }
-        .modifier(ToolGlassButton())
-        .disabled(model.busy || model.error != nil)
-        .fixedSize()
-        return ViewThatFits(in: .horizontal) {
-            buttons.labelStyle(.titleAndIcon)
-            buttons.labelStyle(.titleOnly)
-            buttons.labelStyle(.iconOnly)
-        }
+        .menuStyle(.button).menuIndicator(.hidden).buttonStyle(.plain).help("更多操作与显示选项")
+        .disabled(model.error != nil)
     }
 
     private var encodingPicker: some View {
@@ -121,93 +183,43 @@ struct ArchiveBrowserWindow: View {
     }
 
     private var contents: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 10) {
-                Picker("筛选", selection: $model.filter) {
-                    ForEach(ArchiveEntryFilter.allCases, id: \.self) { Text($0.rawValue) }
-                }.pickerStyle(.segmented).labelsHidden().fixedSize()
-                Spacer(minLength: 0)
-                if ArchiveFormat.suffix(for: model.url) == "zip" {
-                    ViewThatFits(in: .horizontal) {
-                        encodingPicker
-                        encodingPicker.labelsHidden()
-                    }
-                }
-                Menu {
-                    Button("全部展开") { model.setAllExpanded(true) }.disabled(model.isFiltering)
-                    Button("全部折叠") { model.setAllExpanded(false) }.disabled(model.isFiltering)
-                    Divider()
-                    Toggle("显示创建时间", isOn: $showsCreatedDate)
-                } label: {
-                    Label("显示选项", systemImage: "ellipsis.circle").labelStyle(.iconOnly)
-                        .font(.title3).frame(width: 28, height: 28).contentShape(Circle())
-                }
-                .menuStyle(.button).menuIndicator(.hidden).buttonStyle(.plain).help("显示选项")
-            }
-            .padding(.horizontal, 12).frame(minHeight: 46)
-            Divider()
-            ArchiveOutlineView(model: model, dialog: $dialog, showsCreatedDate: showsCreatedDate,
-                               chooseDestination: chooseDestination, extractAll: extractAll)
-                .overlay {
-                    if model.outline.roots.isEmpty && !model.loading {
-                        if model.isFiltering {
-                            VStack(spacing: 12) {
-                                Label("没有匹配的项目", systemImage: "magnifyingglass").foregroundStyle(.secondary)
-                                Button("显示全部") { model.resetFilters() }.modifier(ToolGlassButton())
-                            }
-                        } else {
-                            Label("压缩包为空", systemImage: "archivebox").foregroundStyle(.secondary).allowsHitTesting(false)
+        ArchiveOutlineView(model: model, dialog: $dialog, showsModifiedDate: showsModifiedDate,
+                           showsKind: showsKind, showsCreatedDate: showsCreatedDate,
+                           chooseDestination: chooseDestination, extractAll: extractAll, isCollapsed: expanded)
+            .background(chrome)
+            .overlay {
+                if model.outline.roots.isEmpty && !model.loading {
+                    if model.isFiltering {
+                        VStack(spacing: 12) {
+                            Label("没有匹配的项目", systemImage: "magnifyingglass").foregroundStyle(.secondary)
+                            Button("显示全部") { model.resetFilters() }
                         }
+                    } else {
+                        Label("压缩包为空", systemImage: "archivebox").foregroundStyle(.secondary).allowsHitTesting(false)
                     }
                 }
-            Divider()
-            HStack {
-                if model.isFiltering { Text("匹配 \(model.outline.roots.count) / \(model.entries.count) 项") }
-                else { Text("\(model.fileCount) 个文件，\(model.folderCount) 个文件夹") }
-                if !model.selectedIDs.isEmpty { Text("已选 \(model.selectedIDs.count) 项").fontWeight(.medium) }
-                Spacer(minLength: 0)
-                ViewThatFits(in: .horizontal) {
-                    Text("压缩包大小 " + fileSize(model.archiveSize))
-                    Text(fileSize(model.archiveSize))
-                }
             }
-            .font(.caption).monospacedDigit().foregroundStyle(.secondary).lineLimit(1)
-            .padding(.horizontal, 14).frame(minHeight: 32)
-        }
     }
 
     private var preview: some View {
         VStack(spacing: 0) {
-            HStack {
-                Label("文件预览", systemImage: "doc.text.magnifyingglass").font(.headline)
-                Spacer()
-                Button(action: model.openQuickLook) { Label("快速查看", systemImage: "eye") }
-                    .modifier(ToolGlassButton()).disabled(!model.canQuickLook)
-                    .help((model.selectedEntry?.size ?? 0) > ArchiveBrowserService.previewLimit
-                          ? "系统快速查看仅支持不超过 64 MiB 的文件"
-                          : "快速查看（空格）会写入临时明文副本，关闭后删除")
-            }
-            .padding(.horizontal, 14).frame(minHeight: 46)
-            Divider()
             if let entry = model.selectedEntry {
-                HStack {
-                    Text(entry.normalizedPath).lineLimit(1).truncationMode(.middle).help(entry.normalizedPath)
-                    Spacer(minLength: 0)
-                    if !entry.isDirectory { Text(fileSize(entry.size)).foregroundStyle(.secondary).fixedSize() }
-                }
-                .font(.callout).padding(.horizontal, 14).frame(minHeight: 32)
-                Divider()
+                ArchivePreviewHeader(entry: entry, preview: model.preview,
+                    mediaDetails: mediaDetails?.id == model.preview?.id ? mediaDetails?.text : nil,
+                    canQuickLook: model.canQuickLook, quickLook: model.openQuickLook)
             }
             GeometryReader { geometry in
                 previewContent.frame(width: geometry.size.width, height: geometry.size.height).clipped()
             }
-            .background(.background)
         }
+        .background(Color(nsColor: .textBackgroundColor))
     }
 
     @ViewBuilder private var previewContent: some View {
         if let preview = model.preview {
-            ArchiveInlinePreview(preview: preview, name: model.selectedEntry?.name ?? "").id(preview.id)
+            ArchiveInlinePreview(preview: preview, name: model.selectedEntry?.name ?? "",
+                onMetadata: { [id = preview.id] text in mediaDetails = (id, text) }, expanded: $expanded)
+                .id(preview.id)
         } else if model.previewing {
             ProgressView().controlSize(.small)
         } else if let error = model.previewError {
@@ -222,8 +234,16 @@ struct ArchiveBrowserWindow: View {
             .padding(14)
         } else {
             VStack(spacing: 10) {
-                Image(systemName: "doc.text.magnifyingglass").font(.system(size: 36)).accessibilityHidden(true)
-                Text("选择一个文件以预览")
+                if model.selectedIDs.count > 1 {
+                    Label("已选 \(model.selectedIDs.count) 项", systemImage: "doc.on.doc")
+                    Button("显示简介") { dialog = .info(model.selectedEntries) }
+                } else if model.selectedEntry?.isDirectory == true {
+                    Image(systemName: "folder.fill").font(.system(size: 52)).foregroundStyle(.blue.gradient)
+                    Button("显示简介") { dialog = .info(model.selectedEntries) }
+                } else {
+                    Image(systemName: "doc.text.magnifyingglass").font(.system(size: 36)).accessibilityHidden(true)
+                    Text("选择一个文件以预览")
+                }
             }
             .foregroundStyle(.secondary)
         }
@@ -333,8 +353,14 @@ struct ArchiveBrowserWindow: View {
         } else if model.checkingEditability && !model.needsPassword {
             Text("正在检查能否编辑…").foregroundStyle(.secondary)
         } else {
-            Label(model.url.path, systemImage: "archivebox")
-                .foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).help(model.url.path)
+            if model.isFiltering {
+                Text("匹配 \(model.outline.roots.count) / \(model.entries.count) 项")
+                Button("显示全部") { model.resetFilters() }.buttonStyle(.link)
+            } else {
+                Text("\(model.fileCount) 个文件，\(model.folderCount) 个文件夹  ·  \(fileSize(model.archiveSize))")
+                    .help("压缩包大小 " + fileSize(model.archiveSize))
+            }
+            if model.selectedIDs.count > 1 { Text("已选 \(model.selectedIDs.count) 项") }
         }
     }
 
@@ -343,9 +369,22 @@ struct ArchiveBrowserWindow: View {
             statusMessage
             if passwordLocation == .status { passwordPrompt.fixedSize(horizontal: true, vertical: false) }
             Spacer(minLength: 0)
-            Button(model.busy ? "取消" : "关闭", action: close)
-                .modifier(ToolGlassButton()).controlSize(.large).fixedSize()
+            if model.busy {
+                Button("取消", action: close).fixedSize()
+            } else if passwordLocation != .status, let entry = model.selectedEntry {
+                HStack(spacing: 7) {
+                    Image(systemName: "folder.fill").foregroundStyle(.blue.gradient)
+                    Text(verbatim: entry.parent.isEmpty ? model.url.lastPathComponent : entry.parent)
+                        .truncationMode(.middle)
+                    Image(systemName: "chevron.right").font(.system(size: 10))
+                    Text(verbatim: entry.name).truncationMode(.middle)
+                }
+                .lineLimit(1).help(entry.normalizedPath)
+            }
         }
+        .font(.system(size: 12)).monospacedDigit().foregroundStyle(.secondary)
+        .padding(.horizontal, 18).padding(.vertical, 5).frame(minHeight: 34)
+        .background(chrome)
     }
 
     private func unlock() {

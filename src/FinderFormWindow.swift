@@ -20,7 +20,8 @@ enum FinderFormWindow {
         panel.styleMask.insert(.fullSizeContentView)
         panel.titlebarAppearsTransparent = true
         panel.titlebarSeparatorStyle = .none
-        panel.titleVisibility = self == .document ? .visible : .hidden
+        panel.titleVisibility = .hidden
+        if self == .document { panel.standardWindowButton(.documentIconButton)?.isHidden = true }
         let backdrop = NSVisualEffectView.toolBackdrop(in: panel)
         if self == .centeredTitle {
             let heading = NSTextField(labelWithString: panel.title)
@@ -49,7 +50,7 @@ enum FinderFormWindow {
         NSLayoutConstraint.activate([
             host.leadingAnchor.constraint(equalTo: backdrop.leadingAnchor),
             host.trailingAnchor.constraint(equalTo: backdrop.trailingAnchor),
-            host.topAnchor.constraint(equalTo: self == .customTitleBar ? backdrop.topAnchor : backdrop.safeAreaLayoutGuide.topAnchor),
+            host.topAnchor.constraint(equalTo: self == .centeredTitle ? backdrop.safeAreaLayoutGuide.topAnchor : backdrop.topAnchor),
             host.bottomAnchor.constraint(equalTo: backdrop.bottomAnchor)
         ])
         // Apply the first measurement before the window is centered and shown.

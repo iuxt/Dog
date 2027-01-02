@@ -1,4 +1,5 @@
-import AVKit
+import AVFoundation
+import Combine
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -6,7 +7,10 @@ struct ArchiveMediaPreview: View {
     let data: Data
     let fileExtension: String
     let region: ArchiveMediaRegion?
-    @State private var source: ArchiveMediaSource?
+    var onMetadata: (String) -> Void = { _ in }
+    var onExpand: () -> Void = {}
+    var isExpanded = false
+    @State private var playback: ArchiveMediaPlayback?
     @State private var failed = false
 
     nonisolated static func supports(_ ext: String) -> Bool {
@@ -19,51 +23,130 @@ struct ArchiveMediaPreview: View {
                 Text((region?.count ?? data.count) > ArchiveBrowserService.previewLimit
                      ? "无法播放此文件，请解压后打开。" : "无法播放此文件，可尝试上方的“快速查看”。")
                     .foregroundStyle(.secondary).multilineTextAlignment(.center).padding()
-            } else if let source, let item = source.player.currentItem {
-                VStack(spacing: 16) {
-                    if source.type.conforms(to: .audio) {
-                        Image(systemName: "waveform").font(.system(size: 42)).foregroundStyle(.secondary)
-                            .accessibilityHidden(true)
-                        PlayerView(player: source.player)
-                            .frame(maxWidth: 440).frame(height: 48)
-                            .clipShape(RoundedRectangle(cornerRadius: 10))
-                            .padding(.horizontal, 12)
+            } else if let playback, let item = playback.player.currentItem {
+                Group {
+                    if playback.isAudio {
+                        ArchiveAudioPreview(playback: playback, byteCount: region?.count ?? data.count)
                     } else {
-                        PlayerView(player: source.player)
+                        ArchiveVideoPreview(playback: playback, onExpand: onExpand, isExpanded: isExpanded)
                     }
                 }
                 .onReceive(item.publisher(for: \.status).receive(on: RunLoop.main)) {
-                    if $0 == .failed { failed = true }
+                    if $0 == .failed { fail() }
                 }
                 .onReceive(NotificationCenter.default.publisher(for: AVPlayerItem.failedToPlayToEndTimeNotification,
-                                                                  object: item)) { _ in failed = true }
+                                                                  object: item).receive(on: RunLoop.main)) { _ in fail() }
             } else {
                 ProgressView().controlSize(.small)
             }
         }
         .onAppear {
-            source = ArchiveMediaSource(data: data, fileExtension: fileExtension, region: region)
-            failed = source == nil
+            playback = ArchiveMediaPlayback(data: data, fileExtension: fileExtension, region: region, onMetadata: onMetadata)
+            failed = playback == nil
         }
         .onDisappear {
-            source?.stop()
-            source = nil
+            playback?.stop()
+            playback = nil
         }
     }
 
-    private struct PlayerView: NSViewRepresentable {
-        let player: AVPlayer
+    private func fail() {
+        failed = true
+        playback?.stop()
+        playback = nil
+    }
+}
 
-        func makeNSView(context: Context) -> AVPlayerView {
-            let view = AVPlayerView()
-            view.updatesNowPlayingInfoCenter = false
-            view.allowsVideoFrameAnalysis = false
-            return view
-        }
+/// One transport per selected entry. The player and its observers survive resizing the preview.
+@MainActor
+final class ArchiveMediaPlayback: ObservableObject {
+    private let source: ArchiveMediaSource
+    private var observations = Set<AnyCancellable>()
+    var player: AVPlayer { source.player }
+    var isAudio: Bool { source.type.conforms(to: .audio) }
+    @Published private var endTime = CMTime.zero
+    var duration: Double { endTime.seconds }
+    @Published private(set) var position = 0.0
+    @Published private(set) var videoSize = CGSize(width: 16, height: 9)
+    @Published private(set) var isPlaying = false
+    @Published private(set) var speed: Float = 1
+    @Published private(set) var isMuted = false
 
-        func updateNSView(_ view: AVPlayerView, context: Context) {
-            if view.player !== player { view.player = player }
+    init?(data: Data, fileExtension: String, region: ArchiveMediaRegion?, onMetadata: @escaping (String) -> Void) {
+        guard let source = ArchiveMediaSource(data: data, fileExtension: fileExtension, region: region),
+              let item = source.player.currentItem else { return nil }
+        self.source = source
+        item.publisher(for: \.duration).removeDuplicates()
+            .combineLatest(item.publisher(for: \.presentationSize).removeDuplicates())
+            .receive(on: RunLoop.main)
+            .sink { [weak self] time, size in
+                guard let self else { return }
+                var details = [String]()
+                if !self.isAudio, size.width > 0, size.height > 0, size.width.isFinite, size.height.isFinite {
+                    self.videoSize = size
+                    details.append(String(format: "%.0f × %.0f", size.width, size.height))
+                }
+                if time.seconds.isFinite, time.seconds > 0 {
+                    self.endTime = time
+                    details.append(Self.time(time.seconds))
+                }
+                if !details.isEmpty { onMetadata(details.joined(separator: "  ·  ")) }
+            }.store(in: &observations)
+        player.publisher(for: \.timeControlStatus)
+            .map { $0 != .paused }.removeDuplicates().receive(on: RunLoop.main)
+            .sink { [weak self] in self?.isPlaying = $0 }.store(in: &observations)
+        let token = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 10), queue: .main) {
+            [weak self] time in
+            MainActor.assumeIsolated {
+                if time.seconds.isFinite { self?.position = max(0, time.seconds) }
+            }
         }
+        AnyCancellable { [player] in player.removeTimeObserver(token) }.store(in: &observations)
+        NotificationCenter.default.publisher(for: AVPlayerItem.didPlayToEndTimeNotification, object: item)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                guard let self else { return }
+                self.position = self.duration
+            }.store(in: &observations)
+    }
+
+    func togglePlay() {
+        if player.timeControlStatus != .paused { player.pause(); return }
+        if duration > 0, position >= duration { seek(to: 0) }
+        player.rate = speed
+    }
+
+    func seek(to seconds: Double) {
+        guard duration > 0, seconds.isFinite else { return }
+        position = min(max(0, seconds), duration)
+        // Rounding down the endpoint lets the time observer move us just short of replay.
+        let target = position == duration ? endTime : CMTime(seconds: position, preferredTimescale: 600)
+        player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero)
+    }
+
+    func skip(_ seconds: Double) { seek(to: position + seconds) }
+
+    func cycleSpeed() {
+        let rates: [Float] = [0.75, 1, 1.25, 1.5, 2]
+        speed = rates.first { $0 > speed } ?? rates[0]
+        if player.timeControlStatus != .paused { player.rate = speed }
+    }
+
+    func toggleMute() {
+        isMuted.toggle()
+        player.isMuted = isMuted
+    }
+
+    static func time(_ seconds: Double) -> String {
+        guard seconds >= 0, let total = Int(exactly: seconds.rounded()) else { return "0:00" }
+        let minutes = total / 60
+        let prefix = minutes < 60 ? "\(minutes)" : String(format: "%ld:%02ld", minutes / 60, minutes % 60)
+        return prefix + String(format: ":%02ld", total % 60)
+    }
+
+    func stop() {
+        observations.removeAll()
+        source.stop()
     }
 }
 
