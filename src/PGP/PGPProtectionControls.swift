@@ -1,11 +1,28 @@
 import SwiftUI
 
 extension PGPKey {
-    var shortFingerprint: String {
-        let suffix = Array(fingerprint.suffix(16))
-        return stride(from: 0, to: suffix.count, by: 4)
-            .map { String(suffix[$0...].prefix(4)) }
+    var shortFingerprint: String { grouped(fingerprint.suffix(16)) }
+
+    var fullFingerprint: String {
+        let half = fingerprint.count / 2
+        return grouped(fingerprint.prefix(half)) + "\n" + grouped(fingerprint.dropFirst(half))
+    }
+
+    private func grouped(_ digits: Substring) -> String {
+        let chars = Array(digits)
+        return stride(from: 0, to: chars.count, by: 4)
+            .map { String(chars[$0...].prefix(4)) }
             .joined(separator: " ")
+    }
+}
+
+struct PGPIdentityLabel: View {
+    let trust: PGPIdentityTrust
+
+    var body: some View {
+        Text(trust.title).font(.callout)
+            .foregroundStyle(trust == .unverified ? Color.secondary : Color.accentColor)
+            .fixedSize()
     }
 }
 

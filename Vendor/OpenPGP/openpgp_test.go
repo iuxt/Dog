@@ -185,7 +185,7 @@ func TestDecryptLegacySHA1Signature(t *testing.T) {
 			if err := os.WriteFile(input, data, 0600); err != nil {
 				t.Fatal(err)
 			}
-			report, err := decrypt(request{Input: input, Output: output}, keys)
+			report, err := decrypt(request{Input: input, Output: output}, keys, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -215,7 +215,7 @@ func TestSigningSubkeyPassphrase(t *testing.T) {
 		t.Fatal(err)
 	}
 	keys := openpgp.EntityList{entity}
-	if info := describeKeys(keys)[0]; !info.CanSign || info.SigningPassphraseRequired {
+	if info := describeKeys(keys, nil)[0]; !info.CanSign || info.SigningPassphraseRequired {
 		t.Fatal("an unprotected signing key should not require a passphrase")
 	}
 	// Only the signing subkey is protected, not the primary key.
@@ -223,7 +223,7 @@ func TestSigningSubkeyPassphrase(t *testing.T) {
 	if err := entity.Subkeys[len(entity.Subkeys)-1].PrivateKey.Encrypt([]byte(passphrase)); err != nil {
 		t.Fatal(err)
 	}
-	if info := describeKeys(keys)[0]; !info.CanSign || !info.SigningPassphraseRequired {
+	if info := describeKeys(keys, nil)[0]; !info.CanSign || !info.SigningPassphraseRequired {
 		t.Fatal("a protected signing subkey should require a passphrase")
 	}
 
@@ -276,7 +276,7 @@ func TestDetachedSignatureVerifiesWithExportedPublicKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info := describeKeys(verificationKeys)[0]; info.CanSign || info.SigningPassphraseRequired {
+	if info := describeKeys(verificationKeys, nil)[0]; info.CanSign || info.SigningPassphraseRequired {
 		t.Fatal("a public key should not prompt for a signing passphrase")
 	}
 	message := []byte("Cat OpenPGP test message")
@@ -351,7 +351,7 @@ func TestKeyringRetainsRevocationAndPrivateKeyAcrossPublicImports(t *testing.T) 
 	if len(keys) != 1 || len(keys[0].Revocations) != 1 || !keys[0].PrivateKey.Encrypted {
 		t.Fatal("keyring lost its private key or duplicated a revocation")
 	}
-	info := describeKeys(keys)[0]
+	info := describeKeys(keys, nil)[0]
 	if info.Validity != "revoked" || info.CanEncrypt || info.CanSign || info.SigningPassphraseRequired {
 		t.Fatal("revoked key remains usable")
 	}

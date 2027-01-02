@@ -105,6 +105,7 @@ private struct RecipientRow: View {
                 }
                 .lineLimit(1).truncationMode(.middle)
                 .frame(maxWidth: .infinity, alignment: .leading)
+                PGPIdentityLabel(trust: key.identityTrust)
                 fingerprint.hidden()
                 Group {
                     if selection.wrappedValue {
@@ -120,6 +121,7 @@ private struct RecipientRow: View {
         .help((identities + [key.fingerprint]).joined(separator: "\n"))
         .accessibilityRepresentation {
             Toggle(identities.first ?? key.fingerprint, isOn: selection).toggleStyle(.checkbox)
+                .accessibilityHint(key.identityTrust.title)
         }
         .overlay(alignment: .trailing) {
             Button { showingFingerprint = true } label: { fingerprint.contentShape(Rectangle()) }
@@ -127,7 +129,12 @@ private struct RecipientRow: View {
                 .popover(isPresented: $showingFingerprint) {
                     VStack(alignment: .leading, spacing: 8) {
                         Text(identities.first ?? "密钥指纹").font(.headline)
-                        Text(key.fingerprint).font(.body.monospaced()).textSelection(.enabled)
+                        PGPIdentityLabel(trust: key.identityTrust)
+                        Text(key.fullFingerprint).font(.body.monospaced()).textSelection(.enabled)
+                        if key.identityTrust == .unverified {
+                            Text("请与收件人核对完整指纹，在「密钥管理」中标记为已核实。")
+                                .font(.callout).foregroundStyle(.secondary)
+                        }
                     }
                     .lineLimit(nil).frame(width: 340, alignment: .leading)
                     .fixedSize(horizontal: false, vertical: true).padding(16)

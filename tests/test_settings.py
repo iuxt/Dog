@@ -40,7 +40,10 @@ operation = request["operation"]
 keys = []
 key_mode = os.environ.get("DOG_TEST_PGP_KEYS")
 if key_mode:
+    marker = os.environ["DOG_KARABINER_CONFIG"] + ".verified"
+    trust = "verified" if os.path.isfile(marker) else "unverified"
     keys = [dict(fingerprint=letter * 40, keyID=letter * 16, subkeyIDs=[], validity="valid",
+                 identityTrust="own" if own else trust,
                  canEncrypt=True, canSign=own, hasSecret=own, hasEncryptionSecret=own,
                  signingPassphraseRequired=own and key_mode == "locked",
                  identities=[dict(value=name, usable=True)])
@@ -50,6 +53,13 @@ if key_mode:
 name = os.path.basename(request.get("input", ""))
 if operation == "list":
     response = {"keys": keys}
+elif operation == "setVerification":
+    assert request["fingerprints"] == ["B" * 40] and request["identity"] == "Bob <b@example.org>"
+    if request["verified"]:
+        open(marker, "x").close()
+    else:
+        os.remove(marker)
+    response = {}
 elif operation == "protect" and request.get("compressZIP"):
     response = {"code": "zipCompressionUnsupported"}
 elif operation == "protect" and request.get("signingKey") and key_mode == "stale":
@@ -64,7 +74,7 @@ elif operation == "protect" and key_mode == "partial":
     else:
         response = {"code": "keyNotFound"}
 elif operation == "verify" and name == "invoice.pdf" and request["signature"] == request["input"] + ".sig":
-    signature = dict(keyID="A" * 16, status="valid", fingerprint="A" * 40)
+    signature = dict(keyID="A" * 16, status="valid", fingerprint="A" * 40, identityTrust="unverified")
     response = {"report": dict(recipientIDs=[], signatures=[signature], symmetric=False, needsPassphrase=False,
                                missingSecretKey=False, integrityFailed=False, invalidData=False,
                                hasEncryptedData=False, hasPlaintext=False, diagnostics="")}

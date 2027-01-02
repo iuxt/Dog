@@ -25,6 +25,7 @@ struct PGPKeySettings: View {
     @ObservedObject var manager: PGPKeyManager
     @State private var generating = false
     @State private var details: PGPKey?
+    @State private var verification: PGPKey?
     @State private var deleting: [PGPKey]?
 
     var body: some View {
@@ -46,19 +47,20 @@ struct PGPKeySettings: View {
             if let problem = manager.problem {
                 Text(problem).foregroundStyle(.red).textSelection(.enabled)
             }
-            if let error = manager.loadError {
+            if let error = manager.loadError, error != manager.problem {
                 Text(error).foregroundStyle(.red).textSelection(.enabled)
             }
         } header: {
             Text("密钥环")
         } footer: {
-            Text("请单独备份私钥和口令，导出公钥无法恢复私钥。使用收件人公钥前请核对指纹。")
+            Text("请单独备份私钥和口令，导出公钥无法恢复私钥。密钥有效不代表身份已核实。右键点按密钥可核实指纹。")
         }
         .onAppear { manager.refreshOnAppear() }
         .sheet(isPresented: $generating) {
             GenerateKeySheet(home: manager.home) { manager.refresh(selecting: $0) }
         }
-        .sheet(item: $details) { KeyDetails(key: $0) }
+        .sheet(item: $details) { KeyDetails(key: $0, manager: manager) }
+        .sheet(item: $verification) { KeyVerification(key: $0, manager: manager) }
         .alert("删除所选密钥？", isPresented: Binding(
             get: { deleting != nil }, set: { if !$0 { deleting = nil } }
         ), presenting: deleting) { keys in
@@ -67,7 +69,7 @@ struct PGPKeySettings: View {
         } message: { keys in
             let secretCount = keys.filter(\.hasSecret).count
             let target = keys.count == 1 ? "「\(keys[0].name)」（\(keys[0].keyID)）" : "\(keys.count) 把密钥"
-            Text("将从 Dog 密钥环中移除\(target)。" + (secretCount > 0
+            Text("将从 Dog 密钥环中移除\(target)，同时清除本地身份记录。" + (secretCount > 0
                  ? "其中包含 \(secretCount) 把私钥。若没有备份，删除后可能无法再解密已有文件。此操作无法撤销。" : ""))
         }
         Section("存储位置") {
@@ -123,10 +125,12 @@ struct PGPKeySettings: View {
                 Label(title, systemImage: key.hasSecret ? "key.fill" : "key")
                     .lineLimit(1).help(title + (key.hasSecret ? "（含私钥）" : "（仅公钥）"))
             }.width(min: 85)
-            TableColumn("状态") { key in
-                Text(key.statusKey).font(.callout)
-                    .foregroundStyle(key.validity == "valid" ? Color.secondary : .red)
-            }.width(64)
+            TableColumn("有效性") { key in
+                KeyValidity(key: key).font(.callout)
+            }.width(50)
+            TableColumn("身份信任") { key in
+                PGPIdentityLabel(trust: key.identityTrust)
+            }.width(70)
             TableColumn("到期日") { key in
                 Text(key.expires?.formatted(date: .numeric, time: .omitted) ?? "永不过期")
                     .font(.caption).lineLimit(1)
@@ -146,6 +150,9 @@ struct PGPKeySettings: View {
                 if keys.count == 1, let key = keys.first {
                     Button("密钥详情…") { details = key }
                     CopyFingerprintButton(key: key)
+                    if key.canChangeVerification {
+                        Button(key.verificationAction) { verification = key }
+                    }
                     Divider()
                 }
                 Button("导出公钥…") { export(keys) }
@@ -163,6 +170,27 @@ struct PGPKeySettings: View {
         guard panel.runModal() == .OK, let url = panel.url else { return }
         manager.export(keys, to: url)
     }
+}
+
+private struct KeyValidity: View {
+    let key: PGPKey
+
+    var body: some View {
+        Text(key.statusKey).foregroundStyle(color)
+    }
+
+    private var color: Color {
+        switch key.validity {
+        case "valid": .green
+        case "expired": .orange
+        case "revoked", "invalid": .red
+        default: .secondary
+        }
+    }
+}
+
+private extension PGPKey {
+    var verificationAction: String { identityTrust == .verified ? "取消核实…" : "核实指纹…" }
 }
 
 private struct CopyFingerprintButton: View {
@@ -202,9 +230,19 @@ private struct KeySheet<Content: View, Actions: View>: View {
 
 private struct KeyDetails: View {
     let key: PGPKey
+    let manager: PGPKeyManager
+    @State private var reviewing = false
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
+        if reviewing {
+            KeyVerification(key: key, manager: manager, goBack: { reviewing = false })
+        } else {
+            details
+        }
+    }
+
+    private var details: some View {
         KeySheet(title: "密钥详情", symbol: key.hasSecret ? "key.fill" : "key", width: 600) {
             ScrollView {
                 VStack(spacing: 11) {
@@ -213,12 +251,12 @@ private struct KeyDetails: View {
                         LabeledContent("密钥 ID") { identifier(key.keyID) }
                         Divider()
                         LabeledContent("密钥类型", value: key.hasSecret ? "公钥和私钥" : "仅公钥")
-                        LabeledContent("状态") {
-                            Text(key.statusKey)
-                                .foregroundStyle(key.validity == "valid" ? Color.primary : .red)
+                        LabeledContent("有效性") {
+                            KeyValidity(key: key)
                             if key.canEncrypt { Text("可加密") }
                             if key.canSign { Text("可签名") }
                         }
+                        LabeledContent("身份信任") { PGPIdentityLabel(trust: key.identityTrust) }
                         LabeledContent("创建日期", value: key.created?.formatted(date: .numeric, time: .omitted) ?? "—")
                         LabeledContent("到期日", value: key.expires?.formatted(date: .numeric, time: .omitted) ?? "永不过期")
                     }
@@ -255,6 +293,9 @@ private struct KeyDetails: View {
             .frame(height: 380)
         } actions: {
             CopyFingerprintButton(key: key)
+            if key.canChangeVerification {
+                Button(key.verificationAction) { reviewing = true }
+            }
             Spacer()
             Button("完成") { dismiss() }
                 .keyboardShortcut(.defaultAction)
@@ -265,6 +306,69 @@ private struct KeyDetails: View {
     private func identifier(_ value: String) -> some View {
         Text(value).font(.callout.monospaced()).foregroundStyle(.primary)
             .multilineTextAlignment(.trailing).fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+private struct KeyVerification: View {
+    let key: PGPKey
+    let manager: PGPKeyManager
+    var goBack: (() -> Void)?
+    @Environment(\.dismiss) private var dismiss
+    @State private var comparison = ""
+    @State private var confirmed = false
+
+    private var removing: Bool { key.identityTrust == .verified }
+    private var matches: Bool { key.matchesFingerprint(comparison) }
+    private var canSubmit: Bool { removing || (comparison.isEmpty ? confirmed : matches) }
+
+    var body: some View {
+        KeySheet(title: removing ? "取消核实" : "核实指纹", symbol: "person.badge.shield.checkmark", width: 510) {
+            VStack(alignment: .leading, spacing: 14) {
+                VStack(spacing: 10) {
+                    let identity = Text(key.primaryIdentity ?? key.keyID).font(.headline)
+                        .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+                    ViewThatFits(in: .vertical) {
+                        identity
+                        ScrollView { identity }
+                    }.frame(maxHeight: 90)
+                    Text(key.fullFingerprint)
+                        .font(.system(size: 16, weight: .medium, design: .monospaced))
+                        .lineSpacing(5).fixedSize()
+                }
+                .textSelection(.enabled)
+                .padding(.vertical, 16)
+                .modifier(ToolGlassGroup())
+                if removing {
+                    Text("将清除这条本地核实记录，身份变为「未核实」。密钥仍会保留。")
+                } else {
+                    Text("请与对方当面核对身份和完整指纹，或拨打你已确认过的电话号码进行核对。仅凭密钥 ID 无法确认身份。")
+                    TextField("粘贴对方提供的完整指纹进行比对（可选）", text: $comparison)
+                        .modifier(ToolFieldStyle(invalid: !comparison.isEmpty && !matches))
+                        .onChange(of: comparison) { _ in confirmed = false }
+                    if comparison.isEmpty {
+                        Toggle("我已核对身份和完整指纹，确认一致", isOn: $confirmed)
+                            .toggleStyle(.checkbox)
+                    } else if matches {
+                        Label("完整指纹一致，请确认指纹来自对方。", systemImage: "checkmark.circle")
+                            .foregroundStyle(.green)
+                    } else {
+                        ToolFieldError("指纹不一致或不完整，请重新核对。")
+                    }
+                }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+        } actions: {
+            Spacer()
+            Button("取消") {
+                if let goBack { goBack() } else { dismiss() }
+            }.keyboardShortcut(.cancelAction)
+            Button(removing ? "确认取消核实" : "标记为已核实") {
+                manager.setVerification(!removing, for: key)
+                dismiss()
+            }
+            .disabled(!canSubmit)
+            .modifier(ToolGlassButton(prominent: true))
+        }
     }
 }
 

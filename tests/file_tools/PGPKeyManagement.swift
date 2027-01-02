@@ -29,12 +29,31 @@ func pgpKeyManagement(root: URL, publicKeyFile: URL, fingerprint: String) async 
     precondition(manager.problem == nil && manager.loadError == nil && manager.feedback == nil)
     precondition(manager.rows.map(\.id) == [fingerprint])
     let imported = manager.rows[0]
+    precondition(imported.statusKey == "有效" && imported.identityTrust == .unverified)
+    precondition(imported.matchesFingerprint(imported.fullFingerprint.lowercased()))
+    precondition(!imported.matchesFingerprint(imported.keyID))
+    let different = (fingerprint.first == "0" ? "1" : "0") + fingerprint.dropFirst()
+    precondition(!imported.matchesFingerprint(different))
+    precondition(!imported.matchesFingerprint("!" + fingerprint))
     for query in ["  dOg tEst ", "TEST@example", imported.keyID, imported.subkeyIDs[0],
                   "\(fingerprint.prefix(8)) \(fingerprint.dropFirst(8))".lowercased()] {
         manager.search = query
         precondition(manager.rows.map(\.id) == [fingerprint])
     }
     manager.selection = [fingerprint]
+    manager.setVerification(true, for: imported)
+    await manager.task?.value
+    precondition(manager.problem == nil && manager.selection == [fingerprint])
+    precondition(manager.rows[0].identityTrust == .verified && manager.rows[0].statusKey == "有效")
+    manager.setVerification(false, for: manager.rows[0])
+    await manager.task?.value
+    precondition(manager.rows[0].identityTrust == .unverified && manager.rows[0].statusKey == "有效")
+
+    // A repeated import preserves the verification recorded outside the manager.
+    try await PGPService.setVerification(true, for: imported, home: home)
+    manager.importFiles([publicKeyFile])
+    await manager.task?.value
+    precondition(manager.problem == nil && manager.rows[0].identityTrust == .verified)
     manager.filter = .secret
     precondition(manager.rows.isEmpty && manager.selection.isEmpty)
     manager.search = "no match"
@@ -48,7 +67,8 @@ func pgpKeyManagement(root: URL, publicKeyFile: URL, fingerprint: String) async 
     await manager.task?.value
     precondition(manager.search.isEmpty && manager.filter == .all && manager.selection == [signer])
     precondition(manager.rows.count == 2 && manager.problem == nil)
-    precondition(manager.rows.first(where: { $0.id == signer })?.signingPassphraseRequired == true)
+    let ownKey = manager.rows.first { $0.id == signer }!
+    precondition(ownKey.signingPassphraseRequired && ownKey.identityTrust == .own && ownKey.statusKey == "有效")
     precondition(!imported.signingPassphraseRequired)
     let exported = root.appendingPathComponent("batch.asc")
     manager.export(manager.rows, to: exported)
@@ -57,6 +77,7 @@ func pgpKeyManagement(root: URL, publicKeyFile: URL, fingerprint: String) async 
     try await PGPService.importKeys(from: exported, home: other)
     let publicKeys = try await PGPService.keys(home: other)
     precondition(Set(publicKeys.map(\.id)) == [fingerprint, signer] && !publicKeys.contains(where: \.hasSecret))
+    precondition(publicKeys.allSatisfy { $0.identityTrust == .unverified })
 
     let job = PGPEncryptionJob.make(files: [document], separately: true, format: .gpg,
                                     outputFile: root.appendingPathComponent("custom.bin"))[0]
@@ -88,9 +109,11 @@ func pgpKeyManagement(root: URL, publicKeyFile: URL, fingerprint: String) async 
     let decrypted = try await PGPService.decrypt(encrypted, passphrase: passphrase, home: home)
     precondition(decrypted.report.signatures.first?.status == "valid",
                  "Unexpected signature status \(decrypted.report.signatures.map(\.status)) — \(decrypted.diagnostics)")
+    precondition(decrypted.report.signatures.first?.identityTrust == .own)
     try checkData(decrypted.output!, contents)
     let unknown = try await PGPService.decrypt(encrypted, passphrase: "temporary", home: root.appendingPathComponent("empty"))
     precondition(unknown.report.signatures.first?.status == "unknownSigner")
+    precondition(unknown.report.signatures.first?.identityTrust == nil)
     try checkData(unknown.output!, contents)
 
     let detached = PGPEncryptionJob.make(files: [document], separately: true, format: .asc, detachedSignature: true)[0]
@@ -98,13 +121,14 @@ func pgpKeyManagement(root: URL, publicKeyFile: URL, fingerprint: String) async 
                                                  home: home)
     precondition(!PGPEncryptedFile.matches(signature))
     let verified = try await PGPService.verify(signature: signature, original: document, home: other)
-    precondition(verified.first?.status == "valid")
+    precondition(verified.first?.status == "valid" && verified.first?.identityTrust == .unverified)
+    try await PGPService.setVerification(true, for: publicKeys.first { $0.id == signer }!, home: other)
     let customSignature = root.appendingPathComponent("without-extension")
     try FileManager.default.copyItem(at: signature, to: customSignature)
     let customResult = try await PGPService.verify(signature: customSignature, original: document, home: other)
-    precondition(customResult.first?.status == "valid")
+    precondition(customResult.first?.status == "valid" && customResult.first?.identityTrust == .verified)
     let mismatch = try await PGPService.verify(signature: signature, original: exported, home: other)
-    precondition(mismatch.first?.status == "invalid")
+    precondition(mismatch.first?.status == "invalid" && mismatch.first?.identityTrust == nil)
 
     manager.selection = [fingerprint, signer]
     manager.filter = .publicOnly
@@ -114,7 +138,17 @@ func pgpKeyManagement(root: URL, publicKeyFile: URL, fingerprint: String) async 
     precondition(manager.selection.isEmpty && manager.rows.isEmpty && manager.keys.map(\.id) == [signer])
     manager.filter = .secret
     precondition(manager.rows[0].hasSecret && manager.rows[0].expires == nil)
+    precondition(manager.rows[0].identityTrust == .own)
     manager.delete(manager.rows)
     await manager.task?.value
     precondition(manager.keys.isEmpty && manager.problem == nil && manager.loadError == nil)
+    try await PGPService.importKeys(from: exported, home: home)
+    let reimported = try await PGPService.keys(home: home)
+    precondition(reimported.count == 2 && reimported.allSatisfy { $0.identityTrust == .unverified })
+
+    try Data("broken".utf8).write(to: home.appendingPathComponent("identities.json"))
+    manager.refresh()
+    await manager.task?.value
+    precondition(manager.loadError == PGPError.identityStorage.localizedDescription)
+    precondition(manager.keys.count == 2 && manager.keys.allSatisfy { $0.identityTrust == .unverified })
 }

@@ -50,9 +50,19 @@ struct PGPSignatureResults: View {
                     Image(systemName: valid ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
                         .foregroundStyle(valid ? Color.green : signature.status == "invalid" ? Color.red : Color.orange)
                 }
-                if let identity = signature.identity { Text(identity) }
-                Text(signature.fingerprint.flatMap { $0.isEmpty ? nil : $0 } ?? signature.keyID)
-                    .font(.callout.monospaced()).foregroundStyle(.primary.opacity(0.78))
+                HStack {
+                    if let identity = signature.identity { Text(identity) }
+                    if let trust = signature.identityTrust { PGPIdentityLabel(trust: trust) }
+                }
+                Group {
+                    if let primary = signature.primaryFingerprint, let signer = signature.fingerprint, primary != signer {
+                        Text("主密钥指纹  \(primary)")
+                        Text("签名子密钥指纹  \(signer)")
+                    } else {
+                        Text(signature.fingerprint.flatMap { $0.isEmpty ? nil : $0 } ?? signature.keyID)
+                    }
+                }
+                .font(.callout.monospaced()).foregroundStyle(.primary.opacity(0.78))
             }
             .textSelection(.enabled)
         }

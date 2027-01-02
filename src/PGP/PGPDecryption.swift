@@ -30,8 +30,10 @@ struct PGPDecryptionReport: Decodable, Sendable {
     struct Signature: Decodable, Sendable {
         let keyID: String
         let identity: String?
+        let identityTrust: PGPIdentityTrust?
         let status: String
         let fingerprint: String?
+        let primaryFingerprint: String?
 
         var statusKey: String {
             switch status {

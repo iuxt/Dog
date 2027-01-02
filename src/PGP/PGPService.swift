@@ -81,7 +81,7 @@ struct PGPProtectionOptions: Sendable {
 
 enum PGPError: LocalizedError, Equatable {
     case engineUnavailable, noOperation, noRecipients, signingKeyRequired, signingPassphraseRequired, invalidPassphrase
-    case signingKeyUnlockFailed, zipCompressionUnsupported, keyNotFound
+    case signingKeyUnlockFailed, zipCompressionUnsupported, keyNotFound, verificationUnavailable, identityStorage
     case duplicateNames, regularFilesOnly(String), failed(String)
 
     var errorDescription: String? {
@@ -100,6 +100,10 @@ enum PGPError: LocalizedError, Equatable {
             "无法解锁签名私钥，请检查口令。"
         case .keyNotFound:
             "所选密钥已不在密钥环中，请刷新密钥后重新选择。"
+        case .verificationUnavailable:
+            "无法更改核实记录。请刷新密钥，重新检查密钥状态和身份。"
+        case .identityStorage:
+            "无法读写本地身份记录。请检查密钥环目录下的 identities.json 文件及其访问权限。"
         case .invalidPassphrase:
             "请输入单行密码（UTF-8 编码最多 511 字节）。"
         case .zipCompressionUnsupported:

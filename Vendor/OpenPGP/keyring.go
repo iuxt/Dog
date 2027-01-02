@@ -35,6 +35,7 @@ type keyInfo struct {
 	Created                   int64          `json:"created"`
 	Expires                   *int64         `json:"expires"`
 	Validity                  string         `json:"validity"`
+	IdentityTrust             string         `json:"identityTrust"`
 	CanEncrypt                bool           `json:"canEncrypt"`
 	CanSign                   bool           `json:"canSign"`
 	SigningPassphraseRequired bool           `json:"signingPassphraseRequired"`
@@ -73,7 +74,7 @@ func signingKey(entity *openpgp.Entity, now time.Time) (openpgp.Key, bool) {
 	return openpgp.Key{}, false
 }
 
-func describeKeys(keys openpgp.EntityList) []keyInfo {
+func describeKeys(keys openpgp.EntityList, records identityRecords) []keyInfo {
 	now := time.Now()
 	result := make([]keyInfo, 0, len(keys))
 	for _, entity := range keys {
@@ -103,6 +104,7 @@ func describeKeys(keys openpgp.EntityList) []keyInfo {
 			info.Expires = &expiry
 		}
 		_, primary := entity.PrimaryIdentity(now, nil)
+		info.IdentityTrust = records.trust(info.Fingerprint, primary)
 		if primary != nil {
 			info.Identities = append(info.Identities, identityInfo{primary.Name, true})
 		}
@@ -250,7 +252,7 @@ func loadKeys(home string) (openpgp.EntityList, error) {
 }
 
 func updateKeys(home string, added ...*openpgp.Entity) error {
-	return editKeyring(home, func(keys openpgp.EntityList) (openpgp.EntityList, error) {
+	return editKeyring(home, func(keys openpgp.EntityList) error {
 		for _, key := range added {
 			if existing := findKey(keys, fingerprint(key.PrimaryKey)); existing != nil {
 				mergeKey(existing, key)
@@ -258,7 +260,7 @@ func updateKeys(home string, added ...*openpgp.Entity) error {
 				keys = append(keys, key)
 			}
 		}
-		return keys, nil
+		return saveKeys(home, keys)
 	})
 }
 
@@ -270,7 +272,7 @@ func deleteKeys(home string, ids []string) error {
 	for _, id := range ids {
 		pending[strings.ToUpper(id)] = struct{}{}
 	}
-	return editKeyring(home, func(keys openpgp.EntityList) (openpgp.EntityList, error) {
+	return editKeyring(home, func(keys openpgp.EntityList) error {
 		remaining := slices.DeleteFunc(keys, func(key *openpgp.Entity) bool {
 			id := fingerprint(key.PrimaryKey)
 			_, selected := pending[id]
@@ -279,13 +281,18 @@ func deleteKeys(home string, ids []string) error {
 		})
 		// Abort the entire edit if the selection was stale.
 		if len(pending) != 0 {
-			return nil, errKeyNotFound
+			return errKeyNotFound
 		}
-		return remaining, nil
+		// Forget local verification first so a later import cannot inherit
+		// it, even if the process is interrupted between the two writes.
+		if err := forgetIdentities(home, ids); err != nil {
+			return err
+		}
+		return saveKeys(home, remaining)
 	})
 }
 
-func editKeyring(home string, edit func(openpgp.EntityList) (openpgp.EntityList, error)) error {
+func editKeyring(home string, edit func(openpgp.EntityList) error) error {
 	if err := os.MkdirAll(home, 0700); err != nil {
 		return err
 	}
@@ -301,24 +308,32 @@ func editKeyring(home string, edit func(openpgp.EntityList) (openpgp.EntityList,
 	if err != nil {
 		return err
 	}
-	keys, err = edit(keys)
-	if err != nil {
-		return err
-	}
-	keyring := filepath.Join(home, keyringName)
+	return edit(keys)
+}
+
+func saveKeys(home string, keys openpgp.EntityList) error {
 	if len(keys) == 0 {
-		return os.Remove(keyring)
+		return os.Remove(filepath.Join(home, keyringName))
 	}
+	return writeKeyringFile(home, keyringName, func(output io.Writer) error {
+		for _, entity := range keys {
+			if err := writeKey(output, entity); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+func writeKeyringFile(home, name string, write func(io.Writer) error) error {
 	staged, err := os.CreateTemp(home, ".keyring-*")
 	if err != nil {
 		return err
 	}
 	defer os.Remove(staged.Name())
 	defer staged.Close()
-	for _, entity := range keys {
-		if err := writeKey(staged, entity); err != nil {
-			return err
-		}
+	if err := write(staged); err != nil {
+		return err
 	}
 	if err := staged.Sync(); err != nil {
 		return err
@@ -326,7 +341,7 @@ func editKeyring(home string, edit func(openpgp.EntityList) (openpgp.EntityList,
 	if err := staged.Close(); err != nil {
 		return err
 	}
-	return os.Rename(staged.Name(), keyring)
+	return os.Rename(staged.Name(), filepath.Join(home, name))
 }
 
 func exportKeys(req request, keys openpgp.EntityList) error {

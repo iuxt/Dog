@@ -17,6 +17,8 @@ enum PGPEngine {
         var signingPassphrase: String?
         var password: String?
         var fingerprints: [String]?
+        var identity: String?
+        var verified: Bool?
         var name: String?
         var email: String?
         var years: Int?
@@ -27,6 +29,7 @@ enum PGPEngine {
         let code: String?
         let fingerprint: String?
         let keys: [PGPKey]?
+        let identityStorageUnavailable: Bool?
         let report: PGPDecryptionReport?
     }
 
@@ -90,6 +93,8 @@ enum PGPEngine {
         case "signingKeyUnlockFailed": throw PGPError.signingKeyUnlockFailed
         case "zipCompressionUnsupported": throw PGPError.zipCompressionUnsupported
         case "keyNotFound": throw PGPError.keyNotFound
+        case "verificationUnavailable": throw PGPError.verificationUnavailable
+        case "identityStorage": throw PGPError.identityStorage
         default:
             if let error = response.error { throw PGPError.failed(error) }
             return response

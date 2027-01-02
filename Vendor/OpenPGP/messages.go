@@ -173,10 +173,12 @@ func addZIPFile(archive *zip.Writer, path string) error {
 }
 
 type signatureInfo struct {
-	KeyID       string `json:"keyID"`
-	Identity    string `json:"identity,omitempty"`
-	Status      string `json:"status"`
-	Fingerprint string `json:"fingerprint,omitempty"`
+	KeyID              string `json:"keyID"`
+	Identity           string `json:"identity,omitempty"`
+	IdentityTrust      string `json:"identityTrust,omitempty"`
+	Status             string `json:"status"`
+	Fingerprint        string `json:"fingerprint,omitempty"`
+	PrimaryFingerprint string `json:"primaryFingerprint,omitempty"`
 }
 
 type decryptionReport struct {
@@ -287,7 +289,7 @@ func inspectFile(req request, keys openpgp.EntityList) (*decryptionReport, error
 	return report, nil
 }
 
-func decrypt(req request, keys openpgp.EntityList) (*decryptionReport, error) {
+func decrypt(req request, keys openpgp.EntityList, records identityRecords) (*decryptionReport, error) {
 	input, err := openRegular(req.Input)
 	if err != nil {
 		return nil, err
@@ -374,7 +376,7 @@ func decrypt(req request, keys openpgp.EntityList) (*decryptionReport, error) {
 	}
 	report.HasPlaintext = true
 	for _, candidate := range message.SignatureCandidates {
-		info, acceptable := describeSignature(candidate)
+		info, acceptable := describeSignature(candidate, records)
 		report.Signatures = append(report.Signatures, info)
 		if !acceptable {
 			report.HasPlaintext = false
@@ -384,7 +386,7 @@ func decrypt(req request, keys openpgp.EntityList) (*decryptionReport, error) {
 	return report, nil
 }
 
-func verifyDetached(req request, keys openpgp.EntityList) (*decryptionReport, error) {
+func verifyDetached(req request, keys openpgp.EntityList, records identityRecords) (*decryptionReport, error) {
 	input, err := openRegular(req.Input)
 	if err != nil {
 		return nil, err
@@ -418,7 +420,7 @@ func verifyDetached(req request, keys openpgp.EntityList) (*decryptionReport, er
 	}
 	report := &decryptionReport{RecipientIDs: []string{}, Signatures: []signatureInfo{}}
 	for _, candidate := range message.SignatureCandidates {
-		info, _ := describeSignature(candidate)
+		info, _ := describeSignature(candidate, records)
 		if candidate.SignedBy == nil && candidate.SignatureError == nil {
 			info.Status = "unknownSigner"
 		}
@@ -427,7 +429,7 @@ func verifyDetached(req request, keys openpgp.EntityList) (*decryptionReport, er
 	return report, nil
 }
 
-func describeSignature(candidate *openpgp.SignatureCandidate) (signatureInfo, bool) {
+func describeSignature(candidate *openpgp.SignatureCandidate, records identityRecords) (signatureInfo, bool) {
 	info := signatureInfo{KeyID: keyID(candidate.IssuerKeyId)}
 	fpr := candidate.IssuerFingerprint
 	if candidate.CorrespondingSig != nil && len(candidate.CorrespondingSig.IssuerFingerprint) > 0 {
@@ -435,9 +437,16 @@ func describeSignature(candidate *openpgp.SignatureCandidate) (signatureInfo, bo
 	}
 	if candidate.SignedBy != nil {
 		fpr = candidate.SignedBy.PublicKey.Fingerprint
-		_, identity := candidate.SignedBy.Entity.PrimaryIdentity(time.Now(), nil)
+		signer := candidate.SignedBy.Entity
+		_, identity := signer.PrimaryIdentity(time.Now(), nil)
 		if identity != nil {
 			info.Identity = identity.Name
+		}
+		// Display the actual signing (sub)key fingerprint, but only consult
+		// the verified signer's primary certificate for identity trust.
+		if candidate.SignatureError == nil && candidate.CorrespondingSig != nil {
+			info.PrimaryFingerprint = fingerprint(signer.PrimaryKey)
+			info.IdentityTrust = records.trust(info.PrimaryFingerprint, identity)
 		}
 	}
 	info.Fingerprint = upperHex(fpr)

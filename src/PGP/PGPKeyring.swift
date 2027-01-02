@@ -1,5 +1,17 @@
 import Foundation
 
+enum PGPIdentityTrust: String, Decodable, Sendable {
+    case own, verified, unverified
+
+    var title: String {
+        switch self {
+        case .own: "自己的密钥"
+        case .verified: "已核实"
+        case .unverified: "未核实"
+        }
+    }
+}
+
 struct PGPKey: Decodable, Identifiable, Sendable {
     struct Identity: Decodable, Sendable {
         let value: String
@@ -12,6 +24,7 @@ struct PGPKey: Decodable, Identifiable, Sendable {
     let created: Date?
     let expires: Date?
     let validity: String
+    let identityTrust: PGPIdentityTrust
     let canEncrypt: Bool
     let canSign: Bool
     let signingPassphraseRequired: Bool
@@ -42,11 +55,25 @@ struct PGPKey: Decodable, Identifiable, Sendable {
 
     var statusKey: String {
         switch validity {
+        case "valid": "有效"
         case "expired": "已过期"
         case "revoked": "已吊销"
         case "invalid": "无效"
-        default: "信任未知"
+        default: "未知"
         }
+    }
+
+    var canChangeVerification: Bool {
+        switch identityTrust {
+        case .own: false
+        case .verified: true
+        case .unverified: validity == "valid" && identities.contains(where: \.usable)
+        }
+    }
+
+    func matchesFingerprint(_ value: String) -> Bool {
+        let hex = value.filter { !$0.isWhitespace }
+        return PGPService.isFingerprint(hex) && hex.uppercased() == fingerprint.uppercased()
     }
 
     var recipient: PGPRecipient? {
@@ -101,8 +128,13 @@ struct PGPKeyIdentity: Sendable {
 
 extension PGPService {
     static func keys(home: URL = keyringHome) async throws -> [PGPKey] {
+        try await keyListing(home: home).keys
+    }
+
+    static func keyListing(home: URL) async throws -> (keys: [PGPKey], identityStorageUnavailable: Bool) {
         let response = try await PGPEngine.run(.init(operation: "list", home: home.path))
-        return (response.keys ?? []).sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        let keys = (response.keys ?? []).sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        return (keys, response.identityStorageUnavailable == true)
     }
 
     static func generateKey(identity: PGPKeyIdentity, passphrase: String, expires: PGPKeyExpiration,
@@ -132,6 +164,16 @@ extension PGPService {
         guard !fingerprints.isEmpty, fingerprints.allSatisfy(isFingerprint) else { throw PGPError.failed("") }
         var request = PGPEngine.Request(operation: "delete", home: home.path)
         request.fingerprints = fingerprints
+        _ = try await PGPEngine.run(request)
+    }
+
+    static func setVerification(_ verified: Bool, for key: PGPKey, home: URL = keyringHome) async throws {
+        guard key.canChangeVerification, verified == (key.identityTrust == .unverified),
+              isFingerprint(key.fingerprint) else { throw PGPError.verificationUnavailable }
+        var request = PGPEngine.Request(operation: "setVerification", home: home.path)
+        request.fingerprints = [key.fingerprint]
+        request.identity = key.identities.first(where: \.usable)?.value ?? ""
+        request.verified = verified
         _ = try await PGPEngine.run(request)
     }
 

@@ -253,6 +253,7 @@ func checkPGPResults(in directory: URL) {
     precondition(settingsButton("请确认原文件与这份签名对应，再点按「验证签名」。", in: matched, role: .staticText) != nil)
     pressSettingsButton("验证签名", in: matched)
     waitForUI { settingsButton("签名与密钥匹配", in: matched, role: .staticText) != nil }
+    precondition(settingsButton("未核实", in: matched, role: .staticText) != nil)
     matched.close()
     let missing = openVerification(fixture("missing.pdf.sig"))
     waitForUI { settingsButton("请选择这份签名对应的原文件。", in: missing, role: .staticText) != nil }
@@ -384,8 +385,47 @@ func checkKeySheets(_ keys: PGPKeyManager, in window: NSWindow) {
     let details = window.attachedSheet!
     waitForUI { settingsButton(key.fingerprint, in: details, role: .staticText) != nil }
     precondition(settingsButton("复制指纹", in: details)?.isAccessibilityEnabled?() == true)
+    precondition(settingsButton("有效", in: details, role: .staticText) != nil)
+    precondition(settingsButton("自己的密钥", in: details, role: .staticText) != nil)
+    precondition(settingsButton("核实指纹…", in: details) == nil)
     pressSettingsButton("完成", in: details)
     waitForUI { window.attachedSheet == nil }
+
+    let recipient = keys.rows[1]
+    keys.selection = []
+    waitForUI { settingsButton("详情…", in: window)?.isAccessibilityEnabled?() == false }
+    keys.selection = [recipient.id]
+    pressSettingsButton("详情…", in: window)
+    waitForUI { window.attachedSheet != nil }
+    let review = window.attachedSheet!
+    waitForUI { settingsButton(recipient.fingerprint, in: review, role: .staticText) != nil }
+    pressSettingsButton("核实指纹…", in: review)
+    let confirm = "标记为已核实"
+    waitForUI { settingsButton(confirm, in: review)?.isAccessibilityEnabled?() == false }
+    precondition(settingsButton(recipient.fullFingerprint, in: review, role: .staticText) != nil)
+    let field = firstSubview(NSTextField.self, in: review.contentView!)!
+    precondition(review.makeFirstResponder(field))
+    waitForUI { field.currentEditor() is NSTextView }
+    let editor = field.currentEditor() as! NSTextView
+    editor.insertText(key.fingerprint, replacementRange: editor.selectedRange())
+    waitForUI { settingsButton("指纹不一致或不完整，请重新核对。", in: review, role: .staticText) != nil }
+    precondition(settingsButton(confirm, in: review)?.isAccessibilityEnabled?() == false)
+    editor.selectAll(nil)
+    editor.insertText(recipient.fingerprint.lowercased(), replacementRange: editor.selectedRange())
+    waitForUI { settingsButton(confirm, in: review)?.isAccessibilityEnabled?() == true }
+    pressSettingsButton("取消", in: review)
+    waitForUI { settingsButton("未核实", in: review, role: .staticText) != nil }
+    pressSettingsButton("核实指纹…", in: review)
+    pressSettingsButton("我已核对身份和完整指纹，确认一致", in: review, role: .checkBox)
+    pressSettingsButton(confirm, in: review)
+    waitForUI { window.attachedSheet == nil && !keys.busy && keys.rows.last?.identityTrust == .verified }
+    pressSettingsButton("详情…", in: window)
+    waitForUI { window.attachedSheet != nil }
+    let verified = window.attachedSheet!
+    waitForUI { settingsButton("已核实", in: verified, role: .staticText) != nil }
+    pressSettingsButton("取消核实…", in: verified)
+    pressSettingsButton("确认取消核实", in: verified)
+    waitForUI { window.attachedSheet == nil && !keys.busy && keys.rows.last?.identityTrust == .unverified }
 }
 
 @MainActor

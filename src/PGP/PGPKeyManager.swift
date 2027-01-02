@@ -42,14 +42,17 @@ final class PGPKeyManager: ObservableObject {
     func refresh(selecting fingerprint: String? = nil) {
         run(reload: false) {
             await self.reloadKeys()
-            guard self.loadError == nil else { return }
+            guard self.loadError == nil || !self.keys.isEmpty else { return }
             self.problem = nil
             self.feedback = nil
-            if let fingerprint, self.keys.contains(where: { $0.id == fingerprint }) {
+            if let fingerprint, let key = self.keys.first(where: { $0.id == fingerprint }) {
                 self.search = ""
                 self.filter = .all
                 self.selection = [fingerprint]
                 self.feedback = "已生成密钥对。"
+                if key.identityTrust != .own && self.loadError == nil {
+                    self.problem = "未能保存密钥归属，请检查密钥环目录的写入权限。"
+                }
             }
         }
     }
@@ -86,6 +89,14 @@ final class PGPKeyManager: ObservableObject {
         }
     }
 
+    func setVerification(_ verified: Bool, for key: PGPKey) {
+        run {
+            try await PGPService.setVerification(verified, for: key, home: self.home)
+            self.problem = nil
+            self.feedback = verified ? "已核实「\(key.name)」的指纹。" : "已取消「\(key.name)」的指纹核实。"
+        }
+    }
+
     private func run(reload: Bool = true, operation: @escaping @MainActor () async throws -> Void) {
         guard !busy else { return }
         task = FileToolTasks.shared.start { [self] in
@@ -103,8 +114,9 @@ final class PGPKeyManager: ObservableObject {
     // Automatic reloads, including tab switches, preserve per-file import failures.
     private func reloadKeys() async {
         do {
-            keys = try await PGPService.keys(home: home)
-            loadError = nil
+            let listing = try await PGPService.keyListing(home: home)
+            keys = listing.keys
+            loadError = listing.identityStorageUnavailable ? PGPError.identityStorage.localizedDescription : nil
         } catch {
             keys = []
             loadError = error.localizedDescription
