@@ -79,9 +79,9 @@ struct PGPProtectionOptions: Sendable {
     var encrypts: Bool { !recipients.isEmpty || password != nil }
 }
 
-enum PGPError: LocalizedError {
+enum PGPError: LocalizedError, Equatable {
     case engineUnavailable, noOperation, noRecipients, signingKeyRequired, signingPassphraseRequired, invalidPassphrase
-    case zipCompressionUnsupported
+    case signingKeyUnlockFailed, zipCompressionUnsupported, keyNotFound
     case duplicateNames, regularFilesOnly(String), failed(String)
 
     var errorDescription: String? {
@@ -93,9 +93,13 @@ enum PGPError: LocalizedError {
         case .noRecipients:
             "请至少选择一位 PGP 收件人。"
         case .signingKeyRequired:
-            "请选择签名密钥。"
+            "请刷新密钥并选择可用的签名密钥。"
         case .signingPassphraseRequired:
-            "请输入签名密钥的口令。"
+            "请输入签名私钥的口令"
+        case .signingKeyUnlockFailed:
+            "无法解锁签名私钥，请检查口令。"
+        case .keyNotFound:
+            "所选密钥已不在密钥环中，请刷新密钥后重新选择。"
         case .invalidPassphrase:
             "请输入单行密码（UTF-8 编码最多 511 字节）。"
         case .zipCompressionUnsupported:

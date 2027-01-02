@@ -40,7 +40,9 @@ struct ArchiveFormState {
             }
         }
     }
-    var password = ""
+    // nil means no edits since the last submission. Deleting text is still an edit.
+    var passwordDraft: String?
+    var password: String { passwordDraft ?? "" }
     var confirmation = ""
     var solid = true
     var verifyAfterCompression = false
@@ -95,10 +97,11 @@ struct ArchiveFormState {
         if format == .zip && !ArchiveService.isValidZIPPassword(password) {
             return ArchiveError.invalidZIPPassword.localizedDescription
         }
-        if !confirmation.isEmpty && !passwordsMatch {
-            return "两次输入的密码不一致。"
-        }
         return nil
+    }
+
+    var confirmationError: String? {
+        passwordError == nil && !confirmation.isEmpty && !passwordsMatch ? "两次输入的密码不一致。" : nil
     }
 
     var canCompress: Bool {
@@ -113,7 +116,7 @@ struct ArchiveFormState {
 
     mutating func clearPassword() {
         requestsPassword = false
-        password = ""
+        passwordDraft = nil
         confirmation = ""
     }
 }

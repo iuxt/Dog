@@ -213,6 +213,26 @@ func checkToolWindow(_ window: NSWindow) {
 }
 
 @MainActor
+func enterTestPassword(_ value: String, in window: NSWindow, file: StaticString = #file, line: UInt = #line) {
+    waitForUI(file: file, line: line) {
+        firstSubview(NSSecureTextField.self, in: window.contentView!)?.currentEditor() is NSTextView
+    }
+    let editor = firstSubview(NSSecureTextField.self, in: window.contentView!)!.currentEditor() as! NSTextView
+    editor.insertText(value, replacementRange: editor.selectedRange())
+}
+
+@MainActor
+func checkPasswordEditClearsError(_ message: String, action: String, in window: NSWindow) {
+    enterTestPassword("x", in: window)
+    waitForUI { settingsButton(message, in: window, role: .staticText) == nil }
+    let editor = firstSubview(NSSecureTextField.self, in: window.contentView!)!.currentEditor() as! NSTextView
+    editor.selectAll(nil)
+    editor.deleteBackward(nil)
+    waitForUI { settingsButton(action, in: window)?.isAccessibilityEnabled?() == false }
+    precondition(settingsButton(message, in: window, role: .staticText) == nil)
+}
+
+@MainActor
 func checkPGPResults(in directory: URL) {
     func fixture(_ name: String) -> URL {
         let url = directory.appendingPathComponent(name)
@@ -255,6 +275,20 @@ func checkPGPResults(in directory: URL) {
     precondition(!FileManager.default.fileExists(atPath: locked.deletingPathExtension().path))
     precondition(settingsButton("解密", in: batch)?.isAccessibilityEnabled?() == false)
     precondition(settingsButton("已解密 1/3 项", in: batch, role: .staticText) != nil)
+    let retry = "未能解密，请核对私钥口令或文件密码。"
+    let field = firstSubview(NSSecureTextField.self, in: batch.contentView!)!
+    precondition(batch.makeFirstResponder(field))
+    enterTestPassword("wrong", in: batch)
+    pressSettingsButton("解密", in: batch)
+    waitForUI { settingsButton(retry, in: batch, role: .staticText) != nil }
+    precondition(settingsButton("在访达中显示", in: batch) != nil)
+    checkPasswordEditClearsError(retry, action: "解密", in: batch)
+    enterTestPassword("fixture", in: batch)
+    waitForUI { settingsButton(retry, in: batch, role: .staticText) == nil }
+    pressSettingsButton("解密", in: batch)
+    waitForUI { settingsButton("已解密 2/3 项", in: batch, role: .staticText) != nil }
+    precondition(FileManager.default.fileExists(atPath: locked.deletingPathExtension().path))
+    precondition(!FileManager.default.fileExists(atPath: directory.appendingPathComponent("ready (2)").path))
     batch.close()
 }
 
@@ -272,8 +306,15 @@ func checkArchivePassword(in directory: URL) {
     outline.model.openQuickLook()
     waitForUI { firstSubview(NSSecureTextField.self, in: window.contentView!)?.currentEditor() is NSTextView }
     let editor = firstSubview(NSSecureTextField.self, in: window.contentView!)!.currentEditor() as! NSTextView
+    editor.insertText(String(repeating: "字", count: 342), replacementRange: editor.selectedRange())
+    let invalid = ArchiveError.invalidPassword.localizedDescription
+    waitForUI { settingsButton(invalid, in: window, role: .staticText) != nil }
+    precondition(settingsButton("解锁", in: window)?.isAccessibilityEnabled?() == false)
+    precondition(outline.model.error == nil && outline.selectedRow == 0)
+    editor.selectAll(nil)
     editor.insertText("fixture", replacementRange: editor.selectedRange())
     waitForUI { settingsButton("解锁", in: window)?.isAccessibilityEnabled?() == true }
+    precondition(settingsButton(invalid, in: window, role: .staticText) == nil)
 
     // The same Quick Look request moves from the status bar into the preview.
     let statusFrame = settingsButton("解锁", in: window)!.accessibilityFrame!()
@@ -294,7 +335,10 @@ func checkExtraction(in directory: URL) {
     let locked = directory.appendingPathComponent("locked.zip")
     let requests = [ready, locked].map { ArchiveRequest(operation: .extract, urls: [$0]) }
     let model = ArchiveViewModel(requests: requests) { request, password, _, _ in
-        if request.urls.first == locked && password == nil { throw ArchiveError.passwordRequired }
+        if request.urls.first == locked {
+            guard let password else { throw ArchiveError.passwordRequired }
+            guard password == "fixture" else { throw ArchiveError.incorrectPassword }
+        }
         return directory
     }
     let panel = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 340),
@@ -308,7 +352,15 @@ func checkExtraction(in directory: URL) {
     precondition(model.pendingRow?.request.urls == [locked])
     precondition(settingsButton("在访达中显示", in: panel)?.isAccessibilityEnabled?() == true)
     precondition(settingsButton("显示密码", in: panel) != nil)
-    model.submitPassword(for: model.pendingRow!.id, password: "fixture")
+    enterTestPassword("wrong", in: panel)
+    pressSettingsButton("解压", in: panel)
+    let incorrect = ArchiveError.incorrectPassword.localizedDescription
+    waitForUI { settingsButton(incorrect, in: panel, role: .staticText) != nil }
+    precondition(settingsButton("在访达中显示", in: panel) != nil)
+    checkPasswordEditClearsError(incorrect, action: "解压", in: panel)
+    enterTestPassword("fixture", in: panel)
+    waitForUI { settingsButton(incorrect, in: panel, role: .staticText) == nil }
+    pressSettingsButton("解压", in: panel)
     waitForUI { !panel.isVisible && model.shouldCloseAutomatically }
 }
 
@@ -343,6 +395,15 @@ func checkPGPProtection(_ first: URL, _ second: URL) {
         return NSApp.windows.first { $0.isVisible && $0.title == "OpenPGP 签名与加密" }!
     }
 
+    let required = "请输入签名私钥的口令"
+    func expectSigningError(_ message: String, in window: NSWindow, file: StaticString = #file, line: UInt = #line) {
+        waitForUI(file: file, line: line) {
+            settingsButton(message, in: window, role: .staticText) != nil &&
+                firstSubview(NSSecureTextField.self, in: window.contentView!)?.currentEditor() is NSTextView
+        }
+        precondition(settingsButton("修改选项", in: window) == nil)
+    }
+
     // Without keys the password option starts on, but an empty password must not enable submission.
     let empty = open([first])
     checkToolWindow(empty)
@@ -355,15 +416,79 @@ func checkPGPProtection(_ first: URL, _ second: URL) {
     pressSettingsButton("取消", in: empty)
     waitForUI { !empty.isVisible }
 
-    // Only the test bundle's helper reads this flag. It rejects all protect requests.
-    setenv("DOG_TEST_PGP_KEYS", "1", 1)
+    // Only the test bundle's helper reads this flag.
+    setenv("DOG_TEST_PGP_KEYS", "self", 1)
     defer { unsetenv("DOG_TEST_PGP_KEYS") }
+    // A personal key alone still permits encryption without a file password.
+    let personal = open([first])
+    waitForUI { settingsButton("加密", in: personal)?.isAccessibilityEnabled?() == true }
+    let unsupportedZIP = "使用 OpenPGP ZIP 压缩时，所选的每把收件人公钥都必须声明支持 ZIP。"
+    pressSettingsButton("OpenPGP ZIP 压缩", in: personal, role: .checkBox)
+    pressSettingsButton("加密", in: personal)
+    waitForUI { settingsButton(unsupportedZIP, in: personal, role: .staticText) != nil }
+    pressSettingsButton("OpenPGP ZIP 压缩", in: personal, role: .checkBox)
+    waitForUI { settingsButton(unsupportedZIP, in: personal, role: .staticText) == nil }
+    pressSettingsButton("取消", in: personal)
+    waitForUI { !personal.isVisible }
+
+    let folder = first.deletingLastPathComponent().appendingPathComponent("sibling")
+    try! FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let sameName = folder.appendingPathComponent(first.lastPathComponent)
+    try! FileManager.default.copyItem(at: first, to: sameName)
+    let combined = open([first, sameName])
+    waitForUI { settingsButton("加密", in: combined)?.isAccessibilityEnabled?() == true }
+    pressSettingsButton("单独加密每个文件", in: combined, role: .checkBox)
+    pressSettingsButton("加密", in: combined)
+    let conflict = PGPError.duplicateNames.localizedDescription
+    waitForUI { settingsButton(conflict, in: combined, role: .staticText) != nil }
+    pressSettingsButton("单独加密每个文件", in: combined, role: .checkBox)
+    waitForUI { settingsButton(conflict, in: combined, role: .staticText) == nil }
+    pressSettingsButton("取消", in: combined)
+    waitForUI { !combined.isVisible }
+
+    // A key removed mid-batch must not offer to resubmit an already published file.
+    setenv("DOG_TEST_PGP_KEYS", "partial", 1)
+    let partial = open([first, second])
+    pressSettingsButton("加密", in: partial)
+    waitForUI { settingsButton("完成", in: partial) != nil }
+    precondition(settingsButton("在访达中显示", in: partial) != nil)
+    precondition(settingsButton("修改选项", in: partial) == nil)
+    precondition(settingsButton(PGPError.keyNotFound.localizedDescription, in: partial, role: .staticText) != nil)
+    pressSettingsButton("完成", in: partial)
+    waitForUI { !partial.isVisible }
+
+    // Locked keys must be checked locally. The helper rejects blank requests with a generic failure.
+    setenv("DOG_TEST_PGP_KEYS", "locked", 1)
+    let locked = open([first, second])
+    waitForUI { settingsButton("加密", in: locked)?.isAccessibilityEnabled?() == true }
+    pressSettingsButton("签名身份", in: locked, role: .checkBox)
+    pressSettingsButton("签名并加密", in: locked)
+    expectSigningError(required, in: locked)
+    enterTestPassword("wrong", in: locked)
+    waitForUI { settingsButton(required, in: locked, role: .staticText) == nil }
+    pressSettingsButton("签名并加密", in: locked)
+    let unlockFailed = "无法解锁签名私钥，请检查口令。"
+    expectSigningError(unlockFailed, in: locked)
+    pressSettingsButton("签名身份", in: locked, role: .checkBox)
+    waitForUI { settingsButton("加密", in: locked)?.isAccessibilityEnabled?() == true }
+    pressSettingsButton("签名身份", in: locked, role: .checkBox)
+    pressSettingsButton("为自己加密", in: locked, role: .checkBox)
+    waitForUI { settingsButton("签名", in: locked)?.isAccessibilityEnabled?() == true }
+    precondition(settingsButton(unlockFailed, in: locked, role: .staticText) == nil)
+    pressSettingsButton("签名", in: locked)
+    expectSigningError(required, in: locked)
+    pressSettingsButton("取消", in: locked)
+    waitForUI { !locked.isVisible }
+
+    setenv("DOG_TEST_PGP_KEYS", "1", 1)
     let panel = open([first, second])
     waitForUI { settingsButton("加密", in: panel)?.isAccessibilityEnabled?() == true }
     precondition(settingsButton("输出格式", in: panel, role: .menuButton) != nil)
     precondition(settingsButton("单独加密每个文件", in: panel, role: .checkBox) != nil)
     pressSettingsButton("为他人加密", in: panel, role: .checkBox)
     waitForUI { settingsButton("加密", in: panel)?.isAccessibilityEnabled?() == false }
+    waitForUI { settingsButton("Bob <b@example.org>", in: panel, role: .checkBox) != nil }
+    precondition(settingsButton("Alice <a@example.org>", in: panel, role: .checkBox) == nil)
     pressSettingsButton("全选", in: panel, role: .link)
     waitForUI { settingsButton("加密", in: panel)?.isAccessibilityEnabled?() == true }
     pressSettingsButton("签名身份", in: panel, role: .checkBox)
@@ -378,6 +503,10 @@ func checkPGPProtection(_ first: URL, _ second: URL) {
     waitForUI { settingsButton("签名", in: panel)?.isAccessibilityEnabled?() == true }
     precondition(settingsButton("输出格式", in: panel, role: .menuButton) == nil)
     precondition(settingsButton("OpenPGP ZIP 压缩", in: panel, role: .checkBox) == nil)
+    // The keyring can change after the window loaded its unprotected signing key.
+    setenv("DOG_TEST_PGP_KEYS", "stale", 1)
+    pressSettingsButton("签名", in: panel)
+    expectSigningError(required, in: panel)
     pressSettingsButton("取消", in: panel)
     waitForUI { !panel.isVisible }
 }

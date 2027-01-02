@@ -14,6 +14,7 @@ struct PGPKey: Decodable, Identifiable, Sendable {
     let validity: String
     let canEncrypt: Bool
     let canSign: Bool
+    let signingPassphraseRequired: Bool
     let hasSecret: Bool
     let hasEncryptionSecret: Bool
     let identities: [Identity]

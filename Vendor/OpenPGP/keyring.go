@@ -29,17 +29,18 @@ type identityInfo struct {
 }
 
 type keyInfo struct {
-	Fingerprint         string         `json:"fingerprint"`
-	KeyID               string         `json:"keyID"`
-	SubkeyIDs           []string       `json:"subkeyIDs"`
-	Created             int64          `json:"created"`
-	Expires             *int64         `json:"expires"`
-	Validity            string         `json:"validity"`
-	CanEncrypt          bool           `json:"canEncrypt"`
-	CanSign             bool           `json:"canSign"`
-	HasSecret           bool           `json:"hasSecret"`
-	HasEncryptionSecret bool           `json:"hasEncryptionSecret"`
-	Identities          []identityInfo `json:"identities"`
+	Fingerprint               string         `json:"fingerprint"`
+	KeyID                     string         `json:"keyID"`
+	SubkeyIDs                 []string       `json:"subkeyIDs"`
+	Created                   int64          `json:"created"`
+	Expires                   *int64         `json:"expires"`
+	Validity                  string         `json:"validity"`
+	CanEncrypt                bool           `json:"canEncrypt"`
+	CanSign                   bool           `json:"canSign"`
+	SigningPassphraseRequired bool           `json:"signingPassphraseRequired"`
+	HasSecret                 bool           `json:"hasSecret"`
+	HasEncryptionSecret       bool           `json:"hasEncryptionSecret"`
+	Identities                []identityInfo `json:"identities"`
 }
 
 func fingerprint(key *packet.PublicKey) string { return upperHex(key.Fingerprint) }
@@ -123,7 +124,9 @@ func describeKeys(keys openpgp.EntityList) []keyInfo {
 		encryption, ok := entity.EncryptionKey(now, nil)
 		info.CanEncrypt = ok
 		info.HasEncryptionSecret = ok && hasSecret(encryption.PrivateKey)
-		_, info.CanSign = signingKey(entity, now)
+		signer, ok := signingKey(entity, now)
+		info.CanSign = ok
+		info.SigningPassphraseRequired = ok && signer.PrivateKey.Encrypted
 		result = append(result, info)
 	}
 	return result

@@ -178,7 +178,6 @@ struct ArchiveCompressionView: View {
                     } else {
                         ArchivePasswordFields(form: $form, confirm: true)
                             .padding(.bottom, 10)
-                        if let error = form.passwordError { message(error) }
                         if form.format == .zip {
                             option("使用 AES-256 加密", isOn: $form.zipUsesAES256)
                             if !form.zipUsesAES256 {
@@ -234,17 +233,29 @@ struct ArchiveCompressionView: View {
 struct ArchivePasswordFields: View {
     @Binding var form: ArchiveFormState
     let confirm: Bool
+    var prompt: ArchiveError?
     @State private var showsPassword = false
+    @FocusState private var passwordFocused: Bool
+
+    private var passwordError: String? {
+        if form.passwordDraft == nil, let prompt, prompt != .passwordRequired { return prompt.localizedDescription }
+        if confirm { return form.passwordError }
+        guard !form.password.isEmpty, !ArchiveService.isValidPassword(form.password) else { return nil }
+        return ArchiveError.invalidPassword.localizedDescription
+    }
 
     var body: some View {
         VStack(spacing: 0) {
-            field("密码", text: $form.password, revealButton: true)
-            if confirm { field("确认密码", text: $form.confirmation) }
+            field("密码", text: $form.passwordDraft.passwordText, error: passwordError, revealButton: true)
+                .focused($passwordFocused)
+                .onAppear { if prompt != nil { passwordFocused = true } }
+            if confirm { field("确认密码", text: $form.confirmation, error: form.confirmationError) }
         }
         .labeledContentStyle(ToolFormRow())
     }
 
-    private func field(_ label: String, text: Binding<String>, revealButton: Bool = false) -> some View {
+    @ViewBuilder
+    private func field(_ label: String, text: Binding<String>, error: String?, revealButton: Bool = false) -> some View {
         LabeledContent(label) {
             HStack(spacing: 7) {
                 Group {
@@ -253,6 +264,7 @@ struct ArchivePasswordFields: View {
                 }
                 .labelsHidden()
                 .accessibilityLabel(label)
+                .accessibilityHint(error ?? "")
                 if revealButton {
                     Button { showsPassword.toggle() } label: {
                         Image(systemName: showsPassword ? "eye.slash" : "eye")
@@ -263,9 +275,15 @@ struct ArchivePasswordFields: View {
                     .help(showsPassword ? "隐藏密码" : "显示密码")
                 }
             }
-            .modifier(ToolFieldStyle())
+            .modifier(ToolFieldStyle(invalid: error != nil))
             .frame(maxWidth: 300)
         }
         .frame(minHeight: 44)
+        if let error {
+            ToolFieldError(error)
+                .frame(maxWidth: 300, alignment: .leading)
+                .frame(maxWidth: .infinity, alignment: .trailing)
+                .padding(.bottom, 5)
+        }
     }
 }

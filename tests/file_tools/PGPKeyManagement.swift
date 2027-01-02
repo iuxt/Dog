@@ -48,6 +48,8 @@ func pgpKeyManagement(root: URL, publicKeyFile: URL, fingerprint: String) async 
     await manager.task?.value
     precondition(manager.search.isEmpty && manager.filter == .all && manager.selection == [signer])
     precondition(manager.rows.count == 2 && manager.problem == nil)
+    precondition(manager.rows.first(where: { $0.id == signer })?.signingPassphraseRequired == true)
+    precondition(!imported.signingPassphraseRequired)
     let exported = root.appendingPathComponent("batch.asc")
     manager.export(manager.rows, to: exported)
     await manager.task?.value
@@ -58,6 +60,16 @@ func pgpKeyManagement(root: URL, publicKeyFile: URL, fingerprint: String) async 
 
     let job = PGPEncryptionJob.make(files: [document], separately: true, format: .gpg,
                                     outputFile: root.appendingPathComponent("custom.bin"))[0]
+    for (value, expected) in [(nil, PGPError.signingPassphraseRequired), ("wrong", .signingKeyUnlockFailed)] {
+        do {
+            _ = try await PGPService.protect(job, options: .init(recipients: [fingerprint], signingKey: signer,
+                                                                signingPassphrase: value), home: home)
+            fatalError("signed without unlocking the private key")
+        } catch let error as PGPError {
+            precondition(error == expected)
+        }
+        precondition(!FileManager.default.fileExists(atPath: job.destination.path))
+    }
     let options = PGPProtectionOptions(recipients: [fingerprint, signer], signingKey: signer,
                                        signingPassphrase: passphrase, password: "temporary", compressZIP: true)
     let encrypted = try await PGPService.protect(job, options: options, home: home)

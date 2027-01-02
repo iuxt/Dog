@@ -135,8 +135,19 @@ struct ToolFormRow: LabeledContentStyle {
     }
 }
 
+extension Binding where Value == String? {
+    // SecureField can write back an empty string on focus. Keep nil until the
+    // user actually edits the field, so focusing a retry won't clear its error.
+    var passwordText: Binding<String> {
+        Binding<String>(get: { wrappedValue ?? "" }, set: { value in
+            if !value.isEmpty || wrappedValue != nil { wrappedValue = value }
+        })
+    }
+}
+
 struct ToolFieldStyle: ViewModifier {
     @Environment(\.colorScheme) private var scheme
+    var invalid = false
 
     func body(content: Content) -> some View {
         content
@@ -145,7 +156,26 @@ struct ToolFieldStyle: ViewModifier {
             .padding(.horizontal, 11)
             .frame(minHeight: 32)
             .background(.black.opacity(scheme == .dark ? 0.16 : 0.055), in: Capsule())
-            .overlay { Capsule().strokeBorder(.primary.opacity(0.07), lineWidth: 0.5).allowsHitTesting(false) }
+            .overlay {
+                Capsule()
+                    .strokeBorder(invalid ? Color.red : .primary.opacity(0.07), lineWidth: invalid ? 1.5 : 0.5)
+                    .allowsHitTesting(false)
+            }
+    }
+}
+
+struct ToolFieldError: View {
+    let message: String
+
+    init(_ message: String) { self.message = message }
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 5) {
+            Image(systemName: "exclamationmark.circle.fill").accessibilityHidden(true)
+            Text(message).fixedSize(horizontal: false, vertical: true)
+        }
+        .font(.callout)
+        .foregroundStyle(.red)
     }
 }
 

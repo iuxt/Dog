@@ -38,26 +38,44 @@ import json, os, sys
 request = json.load(sys.stdin)
 operation = request["operation"]
 keys = []
-if os.environ.get("DOG_TEST_PGP_KEYS"):
+key_mode = os.environ.get("DOG_TEST_PGP_KEYS")
+if key_mode:
     keys = [dict(fingerprint=letter * 40, keyID=letter * 16, subkeyIDs=[], validity="valid",
                  canEncrypt=True, canSign=own, hasSecret=own, hasEncryptionSecret=own,
+                 signingPassphraseRequired=own and key_mode == "locked",
                  identities=[dict(value=name, usable=True)])
             for letter, name, own in [("A", "Alice <a@example.org>", True), ("B", "Bob <b@example.org>", False)]]
+    if key_mode == "self":
+        keys = [key for key in keys if key["hasSecret"]]
 name = os.path.basename(request.get("input", ""))
 if operation == "list":
     response = {"keys": keys}
+elif operation == "protect" and request.get("compressZIP"):
+    response = {"code": "zipCompressionUnsupported"}
+elif operation == "protect" and request.get("signingKey") and key_mode == "stale":
+    response = {"code": "signingPassphraseRequired"}
+elif operation == "protect" and key_mode == "locked" and request.get("signingPassphrase") == "wrong":
+    response = {"code": "signingKeyUnlockFailed"}
+elif operation == "protect" and key_mode == "partial":
+    if os.path.basename(request["files"][0]) == "sample.gpg":
+        with open(request["output"], "x") as output:
+            output.write("fixture")
+        response = {}
+    else:
+        response = {"code": "keyNotFound"}
 elif operation == "verify" and name == "invoice.pdf" and request["signature"] == request["input"] + ".sig":
     signature = dict(keyID="A" * 16, status="valid", fingerprint="A" * 40)
     response = {"report": dict(recipientIDs=[], signatures=[signature], symmetric=False, needsPassphrase=False,
                                missingSecretKey=False, integrityFailed=False, invalidData=False,
                                hasEncryptedData=False, hasPlaintext=False, diagnostics="")}
 elif operation in ("inspect", "decrypt") and name in ("ready.pgp", "locked.pgp", "missing-key.pgp"):
-    success = operation == "decrypt" and name == "ready.pgp"
+    success = operation == "decrypt" and (name == "ready.pgp" or
+                                         (name == "locked.pgp" and request.get("password") == "fixture"))
     if success:
         with open(request["output"], "w") as output:
             output.write("fixture")
     response = {"report": dict(recipientIDs=[], signatures=[], symmetric=name != "missing-key.pgp",
-                               needsPassphrase=name == "locked.pgp", missingSecretKey=name == "missing-key.pgp",
+                               needsPassphrase=name == "locked.pgp" and not success, missingSecretKey=name == "missing-key.pgp",
                                integrityFailed=False, invalidData=False, hasEncryptedData=True,
                                hasPlaintext=success, diagnostics="")}
 else:

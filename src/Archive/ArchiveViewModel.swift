@@ -9,7 +9,8 @@ final class ArchiveViewModel: ObservableObject {
         var output: URL?
         var error: String?
         var isRunning = false
-        var needsPassword = false
+        var passwordIssue: ArchiveError?
+        var needsPassword: Bool { passwordIssue != nil }
         var needsConfiguration = false
     }
 
@@ -74,7 +75,7 @@ final class ArchiveViewModel: ObservableObject {
         self.performArchive = performArchive
         rows = requests.enumerated().map {
             Row(id: $0.offset, request: $0.element, error: $0.element.error,
-                needsPassword: $0.element.operation.isEncryptedCompression && $0.element.error == nil,
+                passwordIssue: $0.element.operation.isEncryptedCompression && $0.element.error == nil ? .passwordRequired : nil,
                 needsConfiguration: $0.element.operation == .compress && $0.element.error == nil)
         }
         pendingRowIndex = rows.firstIndex { $0.needsConfiguration || $0.needsPassword }
@@ -179,7 +180,7 @@ final class ArchiveViewModel: ObservableObject {
         guard !isRunning, rows.indices.contains(index), rows[index].needsPassword else { return }
         run(indices: [index], password: password) {
             self.rows[index].error = nil
-            self.rows[index].needsPassword = false
+            self.rows[index].passwordIssue = nil
             self.refreshPendingRow()
         }
     }
@@ -240,7 +241,7 @@ final class ArchiveViewModel: ObservableObject {
             case .sourceDeletionFailed(let output, _):
                 rows[index].output = output
             case .passwordRequired, .incorrectPassword, .invalidPassword, .invalidZIPPassword:
-                rows[index].needsPassword = true
+                rows[index].passwordIssue = error
             default: break
             }
             rows[index].error = error.localizedDescription
@@ -267,7 +268,7 @@ final class ArchiveViewModel: ObservableObject {
         for progress in activeProgress.values { progress.cancel() }
         for index in rows.indices where rows[index].output == nil && (rows[index].error == nil || rows[index].needsPassword || rows[index].needsConfiguration) {
             rows[index].error = "已取消"
-            rows[index].needsPassword = false
+            rows[index].passwordIssue = nil
             rows[index].needsConfiguration = false
         }
         refreshPendingRow()

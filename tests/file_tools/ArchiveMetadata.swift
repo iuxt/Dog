@@ -43,6 +43,17 @@ func testArchiveMetadata(_ root: URL) async throws {
 
     let old = work.appendingPathComponent("old.txt")
     try Data("original".utf8).write(to: old)
+    // Finder's hidden metadata directory still occupies a name at the root.
+    let metadata = work.appendingPathComponent("__MACOSX")
+    try FileManager.default.createDirectory(at: metadata, withIntermediateDirectories: false)
+    let hidden = work.appendingPathComponent("hidden.zip")
+    try ArchiveService.run(executable: URL(fileURLWithPath: "/usr/bin/zip"),
+                           arguments: ["-q", hidden.path, "old.txt", "__MACOSX/"],
+                           directory: work, password: nil, progress: ArchiveProgress())
+    let visible = try await ArchiveReader.list(hidden).filter { $0.name == "old.txt" }
+    let inspection = await ArchiveEditor.inspect(hidden, listed: visible, stamp: try ArchiveEditor.Stamp(hidden), encoding: .automatic)
+    precondition(inspection.editor?.isHiddenMetadataDirectory("__macosx") == true)
+    precondition(inspection.editor?.isHiddenMetadataDirectory("normal") == false)
     for operation in [ArchiveOperation.zip, .sevenZip] {
         let archive = try await ArchiveService.perform(.init(operation: operation, urls: [old]))
         let original = try Data(contentsOf: archive)

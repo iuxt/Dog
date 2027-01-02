@@ -70,14 +70,12 @@ struct ArchiveView: View {
     private func passwordPrompt(_ row: ArchiveViewModel.Row) -> some View {
         let request = row.request
         return VStack(alignment: .leading, spacing: 7) {
-            if let error = row.error {
-                Label(error, systemImage: "lock").textSelection(.enabled)
-                    .foregroundStyle(error == ArchiveError.passwordRequired.localizedDescription ? Color.secondary : .red)
+            if request.operation.isExtraction {
+                Label(ArchiveError.passwordRequired.localizedDescription, systemImage: "lock").foregroundStyle(.secondary)
             }
-            ArchivePasswordFields(form: $form, confirm: request.operation.isEncryptedCompression)
+            ArchivePasswordFields(form: $form, confirm: request.operation.isEncryptedCompression, prompt: row.passwordIssue)
                 .font(.system(size: 14))
             if request.operation.isEncryptedCompression {
-                if let error = form.passwordError { Text(error).foregroundStyle(.red) }
                 if request.operation == .encryptedZip && !request.zipUsesAES256 {
                     Text("将使用兼容旧软件的 ZipCrypto，安全性较低。").foregroundStyle(.orange)
                 } else {
@@ -86,8 +84,6 @@ struct ArchiveView: View {
                     Text(filenamesVisible ? "AES-256 保护文件内容，文件名仍可见。" : "AES-256 保护文件内容和文件名。")
                         .foregroundStyle(.secondary)
                 }
-            } else if !form.password.isEmpty && !ArchiveService.isValidPassword(form.password) {
-                Text(ArchiveError.invalidPassword.localizedDescription).foregroundStyle(.red)
             }
         }
         .fixedSize(horizontal: false, vertical: true)

@@ -109,6 +109,10 @@ private func testFilteredRename(_ url: URL) async throws {
     let original = model.outline.roots[0]
     model.selection = original.id
     precondition(model.selectedEntry?.packedSize != nil)
+    // A sibling hidden by search still occupies its name, regardless of case.
+    precondition(model.hasRenameConflict(original, name: "NOTES [1]*.TXT"))
+    precondition(!model.hasRenameConflict(original, name: original.name.uppercased()))
+    precondition(!model.hasRenameConflict(original, name: original.parent))
     model.edit(.rename(original, "notes 10.txt"))
     try await waitForBrowser { !model.busy && !model.checkingEditability && !model.previewing }
     precondition(model.selectedEntry?.name == "notes 10.txt" && model.hasCurrentPreview)
@@ -141,6 +145,10 @@ private func testBrowserUnlock(_ url: URL, entry: ArchiveEntry, text: Data) asyn
     extractSelection()
     try await waitForBrowser { !model.busy }
     precondition(model.needsPassword && model.extractionError != nil)
+    precondition(model.passwordFieldError(for: "") == nil)
+    precondition(model.passwordFieldError(for: "one\ntwo") == .invalidPassword)
+    precondition(model.passwordFieldError(for: String(repeating: "字", count: 342)) == .invalidPassword)
+    precondition(model.passwordFieldError(for: String(repeating: "x", count: 1024)) == nil)
     model.selection = nil
     precondition(!model.needsPassword && model.extractionError == nil)
     model.selection = entry.id
@@ -149,6 +157,9 @@ private func testBrowserUnlock(_ url: URL, entry: ArchiveEntry, text: Data) asyn
     model.load(password: "wrong")
     try await waitForBrowser { !model.busy }
     precondition(model.needsPassword && model.extractionError != nil && revealed.isEmpty)
+    precondition(model.passwordFieldError(for: nil) == .incorrectPassword)
+    precondition(model.passwordFieldError(for: "") == nil)
+    precondition(model.passwordFieldError(for: "temporary") == nil)
     model.load(password: "temporary")
     try await waitForBrowser { !model.busy }
     precondition(!model.needsPassword && model.extractionError == nil && closes == 0)

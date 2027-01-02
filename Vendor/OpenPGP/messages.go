@@ -36,14 +36,14 @@ func protect(req request, keys openpgp.EntityList) error {
 		}
 		signer, ok := signingKey(entity, time.Now())
 		if !ok {
-			return fmt.Errorf("no usable private signing key")
+			return errSigningKeyUnavailable
 		}
 		if signer.PrivateKey.Encrypted {
 			if req.SigningPassphrase == "" {
 				return errSigningPassphrase
 			}
 			if err := signer.PrivateKey.Decrypt([]byte(req.SigningPassphrase)); err != nil {
-				return fmt.Errorf("could not unlock the private signing key: %w", err)
+				return errSigningKeyUnlockFailed
 			}
 		}
 		config.SigningKeyId = signer.PublicKey.KeyId

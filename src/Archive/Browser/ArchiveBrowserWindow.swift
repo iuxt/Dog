@@ -7,7 +7,7 @@ struct ArchiveBrowserWindow: View {
     let close: () -> Void
     @State private var dialog: ArchiveItemDialog?
     @State private var showsCreatedDate = false
-    @State private var password = ""
+    @State private var password: String?
     @FocusState private var passwordFocused: Bool
     @FocusState private var searchFocused: Bool
 
@@ -39,9 +39,9 @@ struct ArchiveBrowserWindow: View {
         .frame(minWidth: 820, minHeight: 440)
         .onAppear { model.load() }
         // Quick Look can move the same password request between the status bar and preview.
-        .onChange(of: passwordLocation == nil ? nil : model.selectedIDs) { _ in password = "" }
+        .onChange(of: passwordLocation == nil ? nil : model.selectedIDs) { _ in password = nil }
         .onDisappear {
-            password = ""
+            password = nil
             model.close()
         }
         .quickLookPreview($model.quickLookURL)
@@ -207,8 +207,12 @@ struct ArchiveBrowserWindow: View {
             ProgressView().controlSize(.small)
         } else if let error = model.previewError {
             VStack(spacing: 12) {
-                errorMessage(error)
-                if passwordLocation == .preview { passwordPrompt }
+                if model.previewPasswordError != nil {
+                    errorMessage(ArchiveError.passwordRequired.localizedDescription)
+                    if passwordLocation == .preview { passwordPrompt }
+                } else {
+                    errorMessage(error)
+                }
             }
             .padding(14)
         } else if model.hasCurrentPreview, let text = model.previewText {
@@ -241,8 +245,8 @@ struct ArchiveBrowserWindow: View {
             Label(model.needsPassword ? "需要压缩包密码" : "无法打开压缩包",
                   systemImage: model.needsPassword ? "lock" : "exclamationmark.triangle")
                 .font(.title3.weight(.semibold))
-            errorMessage(error).frame(maxHeight: 90)
             if passwordLocation == .opening { passwordPrompt }
+            else { errorMessage(error).frame(maxHeight: 90) }
             if ArchiveFormat.suffix(for: model.url) == "zip" { encodingPicker }
             Divider()
             HStack {
@@ -275,18 +279,23 @@ struct ArchiveBrowserWindow: View {
     }
 
     private var passwordPrompt: some View {
-        HStack(spacing: 9) {
-            HStack(spacing: 7) {
-                Image(systemName: "lock").foregroundStyle(.secondary).accessibilityHidden(true)
-                SecureField("压缩包密码", text: $password)
-                    .focused($passwordFocused).onSubmit(unlock)
-                    .onAppear { passwordFocused = true }
+        let problem = model.passwordFieldError(for: password)?.localizedDescription
+        return HStack(alignment: .top, spacing: 9) {
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 7) {
+                    Image(systemName: "lock").foregroundStyle(.secondary).accessibilityHidden(true)
+                    SecureField("压缩包密码", text: $password.passwordText)
+                        .focused($passwordFocused).onSubmit(unlock)
+                        .accessibilityHint(problem ?? "")
+                        .onAppear { passwordFocused = true }
+                }
+                .modifier(ToolFieldStyle(invalid: problem != nil))
+                if let problem { ToolFieldError(problem) }
             }
-            .modifier(ToolFieldStyle())
             .frame(minWidth: 130, idealWidth: 210, maxWidth: 240)
             Button(model.unlockTitle, action: unlock)
                 .modifier(ToolGlassButton(prominent: true))
-                .disabled(password.isEmpty).keyboardShortcut(.defaultAction)
+                .disabled(password?.isEmpty != false || problem != nil).keyboardShortcut(.defaultAction)
                 .controlSize(.large).fixedSize()
         }
     }
@@ -304,16 +313,20 @@ struct ArchiveBrowserWindow: View {
             ProgressView().controlSize(.small)
             Text(activity)
         } else if let error = model.extractionError ?? model.verificationError {
-            Label(error, systemImage: "exclamationmark.circle")
-                .lineLimit(3).help(error).foregroundStyle(.red).textSelection(.enabled)
+            if model.archivePasswordError != nil {
+                Label("需要压缩包密码", systemImage: "lock").foregroundStyle(.secondary)
+            } else {
+                Label(error, systemImage: "exclamationmark.circle")
+                    .lineLimit(3).help(error).foregroundStyle(.red).textSelection(.enabled)
+            }
             Button {
-                password = ""
+                password = nil
                 model.clearActionResult()
             } label: {
                 Label("关闭提示", systemImage: "xmark.circle.fill").labelStyle(.iconOnly)
             }
             .buttonStyle(.plain).foregroundStyle(.secondary).help("关闭提示")
-        } else if !model.showsPreview, let error = model.previewError {
+        } else if !model.showsPreview, let error = model.previewError, passwordLocation != .status {
             Text(error).lineLimit(2).help(error).foregroundStyle(.red).textSelection(.enabled)
         } else if model.verificationPassed {
             Label("校验通过", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
@@ -338,9 +351,9 @@ struct ArchiveBrowserWindow: View {
     }
 
     private func unlock() {
-        guard !password.isEmpty, !model.busy else { return }
+        guard let password, ArchiveService.isValidPassword(password), !model.busy else { return }
         model.load(password: password)
-        password = ""
+        self.password = nil
     }
 
     private func extractAll() { model.extract(closeWindow: close) }

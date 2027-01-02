@@ -68,6 +68,7 @@ struct ArchiveItemSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var summary: ArchiveItemSummary?
     @State private var name = ""
+    @State private var renameError: String?
     @State private var backup = false
     @FocusState private var renameFocused: Bool
 
@@ -94,8 +95,13 @@ struct ArchiveItemSheet: View {
                     Text(verbatim: entry.normalizedPath).foregroundStyle(.secondary)
                         .lineLimit(3).truncationMode(.middle).help(entry.normalizedPath)
                     TextField("名称", text: $name).focused($renameFocused)
-                        .modifier(ToolFieldStyle())
+                        .modifier(ToolFieldStyle(invalid: renameError != nil))
+                        .accessibilityHint(renameError ?? "")
                         .onAppear { name = entry.name; renameFocused = true }
+                        .onChange(of: name) { value in
+                            renameError = ArchiveEditor.validName(value) ? nil : ArchiveEditor.Failure.invalidName.localizedDescription
+                        }
+                    if let renameError { ToolFieldError(renameError) }
                 }
                 .padding(.vertical, 14)
                 .modifier(ToolGlassGroup())
@@ -103,10 +109,15 @@ struct ArchiveItemSheet: View {
                     Spacer()
                     Button("取消") { dismiss() }.keyboardShortcut(.cancelAction).modifier(ToolGlassButton())
                     Button("重命名") {
+                        if model.hasRenameConflict(entry, name: name) {
+                            renameError = ArchiveEditor.Failure.conflict.localizedDescription
+                            renameFocused = true
+                            return
+                        }
                         model.edit(.rename(entry, name))
                         dismiss()
                     }
-                    .disabled(!model.canEdit || !ArchiveEditor.validName(name) || name == entry.name)
+                    .disabled(!model.canEdit || renameError != nil || name == entry.name)
                     .keyboardShortcut(.defaultAction)
                     .modifier(ToolGlassButton(prominent: true))
                 }

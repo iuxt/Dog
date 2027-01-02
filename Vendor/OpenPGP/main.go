@@ -38,6 +38,8 @@ type response struct {
 }
 
 var errSigningPassphrase = errors.New("a signing key passphrase is required")
+var errSigningKeyUnavailable = errors.New("no usable private signing key")
+var errSigningKeyUnlockFailed = errors.New("could not unlock the private signing key")
 var errKeyNotFound = errors.New("the key is no longer in the keyring")
 var errZIPCompressionUnsupported = errors.New("OpenPGP ZIP compression requires every selected recipient key to advertise ZIP support")
 
@@ -50,17 +52,27 @@ func main() {
 		out.Error = "Invalid OpenPGP request."
 	} else if err := perform(req, &out); err != nil {
 		out.Error = err.Error()
-		switch {
-		case errors.Is(err, errSigningPassphrase):
-			out.Code = "signingPassphraseRequired"
-		case errors.Is(err, errKeyNotFound):
-			out.Code = "keyNotFound"
-		case errors.Is(err, errZIPCompressionUnsupported):
-			out.Code = "zipCompressionUnsupported"
-		}
+		out.Code = operationErrorCode(err)
 	}
 	if err := json.NewEncoder(os.Stdout).Encode(out); err != nil {
 		os.Exit(1)
+	}
+}
+
+func operationErrorCode(err error) string {
+	switch {
+	case errors.Is(err, errSigningPassphrase):
+		return "signingPassphraseRequired"
+	case errors.Is(err, errSigningKeyUnavailable):
+		return "signingKeyUnavailable"
+	case errors.Is(err, errSigningKeyUnlockFailed):
+		return "signingKeyUnlockFailed"
+	case errors.Is(err, errKeyNotFound):
+		return "keyNotFound"
+	case errors.Is(err, errZIPCompressionUnsupported):
+		return "zipCompressionUnsupported"
+	default:
+		return ""
 	}
 }
 

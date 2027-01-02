@@ -86,8 +86,10 @@ enum PGPEngine {
         }
         switch response.code {
         case "signingPassphraseRequired": throw PGPError.signingPassphraseRequired
+        case "signingKeyUnavailable": throw PGPError.signingKeyRequired
+        case "signingKeyUnlockFailed": throw PGPError.signingKeyUnlockFailed
         case "zipCompressionUnsupported": throw PGPError.zipCompressionUnsupported
-        case "keyNotFound": throw PGPError.failed("OpenPGP 密钥环中已没有此密钥。")
+        case "keyNotFound": throw PGPError.keyNotFound
         default:
             if let error = response.error { throw PGPError.failed(error) }
             return response

@@ -18,6 +18,7 @@ struct PGPDecryptionView: View {
     @State private var passphrases: [URL: String] = [:]
     @State private var workingOn: URL?
     @State private var decryptionTask: Task<Void, Never>?
+    @FocusState private var focusedFile: URL?
 
     private var isInspecting: Bool { states.count < files.count }
     private var outputs: [URL] {
@@ -87,28 +88,26 @@ struct PGPDecryptionView: View {
                     .font(.system(size: 15, weight: .semibold))
                     .lineLimit(1).truncationMode(.middle).help(file.path)
             }
-            if let state = states[file], workingOn != file {
+            if let state = states[file] {
                 switch state {
                 case .details(let result, let attempted):
                     PGPDecryptionFileDetails(result: result, canDecrypt: state.canDecrypt)
                     if state.canDecrypt, result.report.needsPassphrase {
                         let password = passphrases[file, default: ""]
-                        PGPSecretField(title: "口令或密码", text: Binding(
-                            get: { passphrases[file, default: ""] },
-                            set: { passphrases[file] = $0 }
-                        )).disabled(decryptionTask != nil)
-                        if !password.isEmpty, !PGPService.acceptsDecryptionPassphrase(password) {
-                            Text("请输入单行密码（UTF-8 编码最多 511 字节）。").font(.callout).foregroundStyle(.red)
-                        } else if attempted && password.isEmpty {
-                            Text("未能解密，请核对私钥口令或文件密码。").font(.callout).foregroundStyle(.red)
-                        }
+                        let invalid = !password.isEmpty && !PGPService.acceptsDecryptionPassphrase(password)
+                        let error = invalid ? PGPError.invalidPassphrase.localizedDescription
+                            : (attempted && passphrases[file] == nil ? "未能解密，请核对私钥口令或文件密码。" : nil)
+                        PGPSecretField(title: "口令或密码", text: $passphrases[file].passwordText, error: error)
+                            .focused($focusedFile, equals: file)
+                            .disabled(decryptionTask != nil)
                     }
                 case .error(let error):
                     Label("无法解密此文件。", systemImage: "exclamationmark.triangle.fill")
                         .fontWeight(.medium).foregroundStyle(.red)
                     Text(error).textSelection(.enabled)
                 }
-            } else {
+            }
+            if states[file] == nil || workingOn == file {
                 HStack {
                     ProgressView().controlSize(.small)
                     Text(workingOn == file ? "正在解密…" : "正在检查 OpenPGP 文件…")
@@ -137,16 +136,19 @@ struct PGPDecryptionView: View {
         let inputs = decryptionInputs
         guard !isInspecting, decryptionTask == nil, !inputs.isEmpty else { return }
         decryptionTask = FileToolTasks.shared.start {
+            var retry: URL?
             defer {
                 workingOn = nil
                 decryptionTask = nil
+                focusedFile = retry
             }
             for (file, passphrase) in inputs {
                 workingOn = file
-                passphrases.removeValue(forKey: file)
+                defer { passphrases.removeValue(forKey: file) }
                 do {
                     let result = try await PGPService.decrypt(file, passphrase: passphrase)
                     states[file] = .details(result, attempted: true)
+                    if retry == nil, result.report.needsPassphrase, states[file]?.canDecrypt == true { retry = file }
                 } catch is CancellationError {
                     break
                 } catch {

@@ -46,6 +46,24 @@ struct PGPEncryptionView: View {
         var id: URL { input }
     }
 
+    private enum Field { case signing, keys, output, compression }
+
+    private struct FormError: Equatable {
+        let field: Field
+        let message: String
+
+        init?(_ error: PGPError) {
+            switch error {
+            case .signingPassphraseRequired, .signingKeyUnlockFailed: field = .signing
+            case .keyNotFound, .signingKeyRequired: field = .keys
+            case .duplicateNames: field = .output
+            case .zipCompressionUnsupported: field = .compression
+            default: return nil
+            }
+            message = error.localizedDescription
+        }
+    }
+
     let files: [URL]
     let close: () -> Void
     @State private var output = PGPOutputOptions()
@@ -67,14 +85,17 @@ struct PGPEncryptionView: View {
     @State private var initializedKeyOptions = false
     @State private var loading = true
     @State private var keyError: String?
+    @State private var formError: FormError?
+    @FocusState private var signingFocused: Bool
     @State private var task: Task<Void, Never>?
     @State private var results: [Result] = []
     @State private var finished = false
     @State private var cancelled = false
 
     private var signingKeys: [PGPKey] { keys.filter(\.canSign) }
-    private var ownKeys: [PGPKey] { keys.filter { $0.hasEncryptionSecret && $0.recipient != nil } }
-    private var recipients: [PGPKey] { keys.filter(\.canEncrypt) }
+    private var signer: PGPKey? { signingKeys.first { $0.id == signerID } }
+    private var ownKeys: [PGPKey] { keys.filter { $0.canEncrypt && $0.hasEncryptionSecret } }
+    private var otherKeys: [PGPKey] { keys.filter { $0.canEncrypt && !$0.hasSecret } }
     private var encryptWithPassword: Bool { passwordChoice ?? false }
     private var encrypts: Bool { encryptForSelf || encryptForOthers || encryptWithPassword }
     private var signsOnly: Bool { sign && !encrypts }
@@ -82,6 +103,18 @@ struct PGPEncryptionView: View {
         output.jobs(files: files, detachedSignature: signsOnly)
     }
     private var outputs: [URL] { results.compactMap(\.output) }
+    private var recipients: Set<String> {
+        var ids = encryptForOthers ? selected : []
+        if encryptForSelf, let selfID { ids.insert(selfID) }
+        return ids
+    }
+
+    private var signingError: String? {
+        if !signingPassphrase.isEmpty, !PGPService.acceptsDecryptionPassphrase(signingPassphrase) {
+            return PGPError.invalidPassphrase.localizedDescription
+        }
+        return formError?.field == .signing ? formError?.message : nil
+    }
 
     private var actionKey: String {
         if signsOnly { return "签名" }
@@ -91,7 +124,7 @@ struct PGPEncryptionView: View {
     private var canStart: Bool {
         guard !files.isEmpty, sign || encrypts else { return false }
         if sign {
-            guard !loading, signingKeys.contains(where: { $0.id == signerID }),
+            guard !loading, signer != nil,
                   signingPassphrase.isEmpty || PGPService.acceptsDecryptionPassphrase(signingPassphrase) else { return false }
         }
         if encryptForSelf {
@@ -106,14 +139,19 @@ struct PGPEncryptionView: View {
     var body: some View {
         VStack(spacing: 0) {
             titleBar.background(heightReader)
-            ScrollView {
-                Group {
-                    if configuring { form } else { resultsView }
+            ScrollViewReader { proxy in
+                ScrollView {
+                    Group {
+                        if showingForm { form.disabled(task != nil) } else { resultsView }
+                    }
+                    .padding(.horizontal, 17)
+                    .padding(.vertical, 5)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .background(heightReader)
                 }
-                .padding(.horizontal, 17)
-                .padding(.vertical, 5)
-                .fixedSize(horizontal: false, vertical: true)
-                .background(heightReader)
+                .onChange(of: formError) { error in
+                    if let error, error.field != .compression { proxy.scrollTo(error.field) }
+                }
             }
             footer
                 .padding([.horizontal, .bottom], 18)
@@ -121,9 +159,24 @@ struct PGPEncryptionView: View {
                 .background(heightReader)
         }
         .ignoresSafeArea(.container, edges: .top)
-        .onChange(of: signsOnly) { _ in output.outputFile = nil }
-        .onChange(of: signerID) { _ in signingPassphrase = "" }
-        .onChange(of: sign) { _ in if !sign { signingPassphrase = "" } }
+        .onChange(of: signsOnly) { _ in
+            output.outputFile = nil
+            if formError?.field == .output { formError = nil }
+        }
+        .onChange(of: signerID) { _ in resetSigning() }
+        .onChange(of: sign) { _ in resetSigning() }
+        .onChange(of: signingPassphrase) { value in
+            if !value.isEmpty, formError?.field == .signing { formError = nil }
+        }
+        .onChange(of: recipients) { _ in
+            if formError?.field == .compression || formError?.field == .keys { formError = nil }
+        }
+        .onChange(of: compressZIP) { _ in
+            if formError?.field == .compression { formError = nil }
+        }
+        .onChange(of: output.separately) { _ in
+            if formError?.field == .output { formError = nil }
+        }
         .onChange(of: encryptWithPassword) { _ in
             if !encryptWithPassword {
                 password = ""
@@ -135,6 +188,9 @@ struct PGPEncryptionView: View {
     }
 
     private var configuring: Bool { task == nil && !finished }
+    // Keep the form mounted until the first result. The helper can reject a
+    // passphrase or an option before producing any output.
+    private var showingForm: Bool { results.isEmpty && !finished }
 
     // Keep the window still while results arrive, then fit the final list once.
     @ViewBuilder private var heightReader: some View {
@@ -173,15 +229,18 @@ struct PGPEncryptionView: View {
             if let keyError {
                 Label(keyError, systemImage: "exclamationmark.circle").foregroundStyle(.secondary)
             }
+            if let formError, formError.field == .keys {
+                ToolFieldError(formError.message).id(Field.keys)
+            }
             recipientOptions
             protectionOptions
-            outputOptions
+            outputOptions.id(Field.output)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var recipientOptions: some View {
-        let available = recipients
+        let available = otherKeys
         let summary = selected.isEmpty ? "请选择收件人" : "已选 \(selected.count) 人"
         return VStack(alignment: .leading, spacing: 0) {
             option("为他人加密", icon: "person.2", isOn: $encryptForOthers,
@@ -205,17 +264,17 @@ struct PGPEncryptionView: View {
                 option("签名身份", icon: "signature", isOn: $sign)
                 if sign {
                     if !signingKeys.isEmpty {
-                        HStack(spacing: 11) {
+                        HStack(alignment: .top, spacing: 11) {
                             PGPKeyPicker(title: "签名密钥", keys: signingKeys, selection: $signerID)
-                            if signerID != nil {
-                                PGPSecretField(title: "签名密钥口令（如有）", text: $signingPassphrase)
+                            if let signer {
+                                PGPSecretField(title: signer.signingPassphraseRequired || signingError != nil ? "私钥口令" : "私钥口令（如有）",
+                                               text: $signingPassphrase, error: signingError, reserveErrorSpace: true)
+                                    .focused($signingFocused)
                                     .frame(minWidth: 185, maxWidth: 235)
                             }
                         }
-                        .padding(.bottom, 13)
-                        if !signingPassphrase.isEmpty, !PGPService.acceptsDecryptionPassphrase(signingPassphrase) {
-                            hint("请输入单行密码（UTF-8 编码最多 511 字节）。")
-                        }
+                        .padding(.bottom, 9)
+                        .id(Field.signing)
                     } else if !loading && keyError == nil {
                         hint("没有可用的签名密钥。")
                     }
@@ -236,16 +295,15 @@ struct PGPEncryptionView: View {
             option("使用密码加密", icon: "lock", isOn: Binding(get: { encryptWithPassword }, set: { passwordChoice = $0 }))
             if encryptWithPassword {
                 hint("知道此密码的人都可以解密文件。")
-                HStack(spacing: 11) {
-                    PGPSecretField(title: "密码", text: $password)
-                    PGPSecretField(title: "确认密码", text: $confirmation)
+                HStack(alignment: .top, spacing: 11) {
+                    let invalid = !password.isEmpty && !PGPService.acceptsDecryptionPassphrase(password)
+                    let mismatch = !invalid && !confirmation.isEmpty && !password.utf8.elementsEqual(confirmation.utf8)
+                    PGPSecretField(title: "密码", text: $password,
+                                   error: invalid ? PGPError.invalidPassphrase.localizedDescription : nil)
+                    PGPSecretField(title: "确认密码", text: $confirmation,
+                                   error: mismatch ? "两次输入的密码不一致。" : nil)
                 }
                 .padding(.bottom, 13)
-                if !password.isEmpty, !PGPService.acceptsDecryptionPassphrase(password) {
-                    hint("请输入单行密码（UTF-8 编码最多 511 字节）。")
-                } else if !confirmation.isEmpty, !password.utf8.elementsEqual(confirmation.utf8) {
-                    hint("两次输入的密码不一致。")
-                }
             }
         }
         .modifier(ToolGlassGroup())
@@ -297,7 +355,9 @@ struct PGPEncryptionView: View {
             } else if files.count > 1 {
                 Divider()
                 option("单独加密每个文件", icon: "doc.on.doc", isOn: $output.separately)
-                if !output.separately, (jobs.first?.files.count ?? 0) > 1 {
+                if let formError, formError.field == .output {
+                    ToolFieldError(formError.message).padding(.bottom, 11)
+                } else if !output.separately, (jobs.first?.files.count ?? 0) > 1 {
                     hint("所选文件将打包成一个 ZIP 后加密。")
                 }
             }
@@ -359,9 +419,15 @@ struct PGPEncryptionView: View {
 
     private var footer: some View {
         HStack(spacing: 11) {
-            if configuring && encrypts {
-                Toggle("OpenPGP ZIP 压缩", isOn: $compressZIP)
-                    .toggleStyle(.checkbox).controlSize(.regular).font(.body)
+            if showingForm && encrypts {
+                VStack(alignment: .leading, spacing: 5) {
+                    Toggle("OpenPGP ZIP 压缩", isOn: $compressZIP)
+                        .toggleStyle(.checkbox).controlSize(.regular).font(.body)
+                        .disabled(task != nil)
+                    if let formError, formError.field == .compression {
+                        ToolFieldError(formError.message)
+                    }
+                }
             } else if configuring && !sign {
                 Text("请选择签名或加密方式").font(.callout).foregroundStyle(.secondary)
             }
@@ -387,14 +453,21 @@ struct PGPEncryptionView: View {
                 }
                 .keyboardShortcut(.cancelAction)
                 .disabled(cancelled)
-                if task == nil {
+                if showingForm {
                     Button(action: start) {
-                        Label(actionKey, systemImage: signsOnly ? "signature" : "lock")
-                            .frame(minWidth: 100, minHeight: 24)
+                        HStack(spacing: 6) {
+                            if task != nil {
+                                ProgressView().controlSize(.small)
+                                Text(cancelled ? "正在取消…" : "正在处理…")
+                            } else {
+                                Label(actionKey, systemImage: signsOnly ? "signature" : "lock")
+                            }
+                        }
+                        .frame(minWidth: 100, minHeight: 24)
                     }
                     .keyboardShortcut(.defaultAction)
                     .modifier(ToolGlassButton(prominent: true))
-                    .disabled(!canStart)
+                    .disabled(task != nil || !canStart)
                 }
             }
         }
@@ -406,6 +479,7 @@ struct PGPEncryptionView: View {
     private func loadKeys() async {
         loading = true
         keyError = nil
+        formError = nil
         do {
             let listing = try await PGPService.keys()
             guard !Task.isCancelled else { return }
@@ -415,14 +489,14 @@ struct PGPEncryptionView: View {
             keyError = error.localizedDescription
             keys = []
         }
-        selected.formIntersection(recipients.map(\.id))
+        selected.formIntersection(otherKeys.map(\.id))
         if !initializedKeyOptions, keyError == nil {
             signerID = signingKeys.first?.id
             selfID = ownKeys.first?.id
             encryptForSelf = selfID != nil
-            encryptForOthers = !recipients.isEmpty && !encryptForSelf
+            encryptForOthers = !encryptForSelf && !otherKeys.isEmpty
             // The password toggle is usable while the first key listing is in flight.
-            if passwordChoice == nil { passwordChoice = recipients.isEmpty }
+            if passwordChoice == nil { passwordChoice = !encryptForSelf && !encryptForOthers }
             initializedKeyOptions = true
         } else {
             if !signingKeys.contains(where: { $0.id == signerID }) { signerID = nil }
@@ -431,11 +505,20 @@ struct PGPEncryptionView: View {
         loading = false
     }
 
+    private func resetSigning() {
+        signingPassphrase = ""
+        if formError?.field == .signing || formError?.field == .keys { formError = nil }
+    }
+
     private func start() {
         guard task == nil, canStart else { return }
+        if sign, signer?.signingPassphraseRequired == true, signingPassphrase.isEmpty {
+            formError = FormError(.signingPassphraseRequired)
+            signingFocused = true
+            return
+        }
+        formError = nil
         let jobs = self.jobs
-        var recipients = encryptForOthers ? selected : []
-        if encryptForSelf, let selfID { recipients.insert(selfID) }
         let options = PGPProtectionOptions(
             recipients: recipients,
             signingKey: sign ? signerID : nil,
@@ -443,10 +526,8 @@ struct PGPEncryptionView: View {
             password: encryptWithPassword ? password : nil,
             compressZIP: encrypts && compressZIP
         )
-        signingPassphrase = ""
-        password = ""
-        confirmation = ""
         task = FileToolTasks.shared.start {
+            defer { task = nil }
             for job in jobs {
                 do {
                     let output = try await PGPService.protect(job, options: options)
@@ -454,12 +535,23 @@ struct PGPEncryptionView: View {
                 } catch is CancellationError {
                     break
                 } catch {
+                    // Never replay a batch that has already published a file.
+                    if results.isEmpty, !Task.isCancelled, let error = error as? PGPError, let issue = FormError(error) {
+                        formError = issue
+                        if issue.field == .signing {
+                            signingPassphrase = ""
+                            signingFocused = true
+                        }
+                        return
+                    }
                     results.append(Result(input: job.files[0], output: nil, error: error.localizedDescription))
                 }
                 if Task.isCancelled { break }
             }
+            signingPassphrase = ""
+            password = ""
+            confirmation = ""
             finished = true
-            task = nil
         }
     }
 

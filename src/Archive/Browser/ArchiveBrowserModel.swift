@@ -7,9 +7,9 @@ final class ArchiveBrowserModel: ObservableObject {
     var entries: [ArchiveEntry] { index.entries }
     @Published private(set) var loading = false
     @Published private(set) var error: String?
-    @Published private var archiveNeedsPassword = false
-    @Published private var previewNeedsPassword = false
-    var needsPassword: Bool { archiveNeedsPassword || previewNeedsPassword }
+    @Published private(set) var archivePasswordError: ArchiveError?
+    @Published private(set) var previewPasswordError: ArchiveError?
+    var needsPassword: Bool { archivePasswordError != nil || previewPasswordError != nil }
     @Published var showsPreview = true {
         didSet {
             guard showsPreview != oldValue else { return }
@@ -100,6 +100,18 @@ final class ArchiveBrowserModel: ObservableObject {
         self.url = url
     }
 
+    private static func passwordFailure(_ error: Error) -> ArchiveError? {
+        guard let issue = error as? ArchiveError,
+              [.passwordRequired, .incorrectPassword, .invalidPassword].contains(issue) else { return nil }
+        return issue
+    }
+
+    func passwordFieldError(for input: String?) -> ArchiveError? {
+        if let input { return input.isEmpty || ArchiveService.isValidPassword(input) ? nil : .invalidPassword }
+        let issue = archivePasswordError ?? previewPasswordError
+        return issue == .passwordRequired ? nil : issue
+    }
+
     private var previewEntryID: String?
     var hasCurrentPreview: Bool {
         previewURL != nil && previewEntryID == selection && !previewing && !loading && error == nil
@@ -116,7 +128,7 @@ final class ArchiveBrowserModel: ObservableObject {
             quickLookURL = previewURL
         } else {
             quickLookRequested = true
-            if !previewNeedsPassword { showPreview() }
+            if previewPasswordError == nil { showPreview() }
         }
     }
 
@@ -220,12 +232,12 @@ final class ArchiveBrowserModel: ObservableObject {
         checkingEditability = false
         editor = nil
         actionNotice = nil
-        let retryQuickLook = previewNeedsPassword && quickLookRequested && password != nil ? selection : nil
+        let retryQuickLook = previewPasswordError != nil && quickLookRequested && password != nil ? selection : nil
         let retry = password == nil ? nil : passwordRetry
         resetPreview()
         self.password = password
         clearActionResult()
-        error = nil; archiveNeedsPassword = false; loading = true
+        error = nil; archivePasswordError = nil; loading = true
         task = FileToolTasks.shared.start { [weak self] in
             guard let self else { return }
             do {
@@ -255,15 +267,14 @@ final class ArchiveBrowserModel: ObservableObject {
             catch {
                 guard !Task.isCancelled else { return }
                 self.error = error.localizedDescription
-                if let archiveError = error as? ArchiveError,
-                   [.passwordRequired, .incorrectPassword, .invalidPassword].contains(archiveError) { archiveNeedsPassword = true }
+                archivePasswordError = Self.passwordFailure(error)
             }
             loading = false
             selectedIDs = error == nil ? selectedIDs.filter { self.index[$0] != nil } : []
             if let retryQuickLook, retryQuickLook == selection { openQuickLook() }
             else if selectedEntry != nil { showPreview() }
             guard error == nil else {
-                if archiveNeedsPassword { passwordRetry = retry }
+                if archivePasswordError != nil { passwordRetry = retry }
                 return
             }
             switch retry {
@@ -342,10 +353,9 @@ final class ArchiveBrowserModel: ObservableObject {
                 guard !Task.isCancelled else { return }
                 clearPreview()
                 previewError = error.localizedDescription
-                if let archiveError = error as? ArchiveError,
-                   archiveError == .passwordRequired || archiveError == .incorrectPassword { previewNeedsPassword = true }
+                previewPasswordError = Self.passwordFailure(error)
             }
-            if !previewNeedsPassword { quickLookRequested = false }
+            if previewPasswordError == nil { quickLookRequested = false }
             previewing = false
         }
     }
@@ -357,7 +367,7 @@ final class ArchiveBrowserModel: ObservableObject {
         if quickLookURL != nil { quickLookURL = nil }
         if previewing { previewing = false }
         if previewError != nil { previewError = nil }
-        if previewNeedsPassword { previewNeedsPassword = false }
+        if previewPasswordError != nil { previewPasswordError = nil }
         if !keepingContent { clearPreview() }
     }
 
@@ -414,9 +424,8 @@ final class ArchiveBrowserModel: ObservableObject {
             } catch {
                 guard !closed else { return }
                 extractionError = error.localizedDescription
-                if let archiveError = error as? ArchiveError,
-                   [.passwordRequired, .incorrectPassword, .invalidPassword].contains(archiveError) {
-                    archiveNeedsPassword = true
+                archivePasswordError = Self.passwordFailure(error)
+                if archivePasswordError != nil {
                     passwordRetry = .extract(selection: selection, destination: destination,
                                              reveal: reveal, closeWindow: closeWindow)
                 }
@@ -443,9 +452,8 @@ final class ArchiveBrowserModel: ObservableObject {
             } catch {
                 guard !closed, !Task.isCancelled else { return }
                 verificationError = error.localizedDescription
-                if let archiveError = error as? ArchiveError,
-                   [.passwordRequired, .incorrectPassword, .invalidPassword].contains(archiveError) {
-                    archiveNeedsPassword = true
+                archivePasswordError = Self.passwordFailure(error)
+                if archivePasswordError != nil {
                     passwordRetry = .verify
                 }
             }
@@ -454,7 +462,7 @@ final class ArchiveBrowserModel: ObservableObject {
 
     func clearActionResult() {
         passwordRetry = nil
-        if error == nil { archiveNeedsPassword = false }
+        if error == nil { archivePasswordError = nil }
         extractionError = nil
         verificationPassed = false
         verificationError = nil
@@ -501,8 +509,7 @@ final class ArchiveBrowserModel: ObservableObject {
         } catch {
             if !closed, !(error is CancellationError) {
                 extractionError = error.localizedDescription
-                if let archiveError = error as? ArchiveError,
-                   [.passwordRequired, .incorrectPassword, .invalidPassword].contains(archiveError) { archiveNeedsPassword = true }
+                archivePasswordError = Self.passwordFailure(error)
             }
             throw error
         }
@@ -523,6 +530,15 @@ final class ArchiveBrowserModel: ObservableObject {
 }
 
 extension ArchiveBrowserModel {
+    func hasRenameConflict(_ entry: ArchiveEntry, name: String) -> Bool {
+        // The filtered outline may hide an existing sibling. Check the full directory on submit.
+        let target = name.lowercased()
+        if entry.parent.isEmpty, editor?.isHiddenMetadataDirectory(name) == true { return true }
+        return index.children[entry.parent]?.contains {
+            $0.id != entry.id && $0.name.lowercased() == target
+        } == true
+    }
+
     func edit(_ change: ArchiveEditor.Change, backup: Bool = false) {
         guard canEdit, let editor else { return }
         editing = true
@@ -591,9 +607,7 @@ extension ArchiveBrowserModel {
                 await ArchivePreparedPreview.removeDirectory(directory)
                 guard !closed, !Task.isCancelled else { return }
                 extractionError = error.localizedDescription
-                if let problem = error as? ArchiveError, [.passwordRequired, .incorrectPassword].contains(problem) {
-                    archiveNeedsPassword = true
-                }
+                archivePasswordError = Self.passwordFailure(error)
             }
         }
     }

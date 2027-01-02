@@ -132,9 +132,9 @@ private func checkCompressionOptions() {
     precondition(ArchiveFormState.volumeSizePresets.allSatisfy { ArchiveFormState.parseVolumeSize($0) != nil })
     form.passwordProtection = true
     precondition(!form.canCompress)
-    form.password = "temporary"
+    form.passwordDraft = "temporary"
     form.confirmation = "mismatch"
-    precondition(!form.canCompress && form.passwordError != nil)
+    precondition(!form.canCompress && form.passwordError == nil && form.confirmationError != nil)
     form.confirmation = form.password
     precondition(form.canCompress)
     form.zipUsesAES256 = false

@@ -205,6 +205,61 @@ func TestDecryptLegacySHA1Signature(t *testing.T) {
 	}
 }
 
+func TestSigningSubkeyPassphrase(t *testing.T) {
+	config := &packet.Config{Algorithm: packet.PubKeyAlgoEdDSA}
+	entity, err := openpgp.NewEntity("Test Signer", "", "", config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := entity.AddSigningSubkey(config); err != nil {
+		t.Fatal(err)
+	}
+	keys := openpgp.EntityList{entity}
+	if info := describeKeys(keys)[0]; !info.CanSign || info.SigningPassphraseRequired {
+		t.Fatal("an unprotected signing key should not require a passphrase")
+	}
+	// Only the signing subkey is protected, not the primary key.
+	const passphrase = "test passphrase"
+	if err := entity.Subkeys[len(entity.Subkeys)-1].PrivateKey.Encrypt([]byte(passphrase)); err != nil {
+		t.Fatal(err)
+	}
+	if info := describeKeys(keys)[0]; !info.CanSign || !info.SigningPassphraseRequired {
+		t.Fatal("a protected signing subkey should require a passphrase")
+	}
+
+	root := t.TempDir()
+	source := filepath.Join(root, "message.txt")
+	if err := os.WriteFile(source, []byte("test message"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	id := fingerprint(entity.PrimaryKey)
+	req := request{
+		Files: []string{source}, Output: filepath.Join(root, "message.pgp"),
+		SigningKey: id, Recipients: []string{id},
+	}
+	for _, test := range []struct {
+		input string
+		want  error
+		code  string
+	}{
+		{"", errSigningPassphrase, "signingPassphraseRequired"},
+		{"incorrect", errSigningKeyUnlockFailed, "signingKeyUnlockFailed"},
+	} {
+		req.SigningPassphrase = test.input
+		err := protect(req, keys)
+		if err != test.want || operationErrorCode(err) != test.code {
+			t.Fatalf("expected %s, got %v (%s)", test.code, err, operationErrorCode(err))
+		}
+		if _, err := os.Stat(req.Output); !os.IsNotExist(err) {
+			t.Fatalf("signing failure should leave no output, got stat error %v", err)
+		}
+	}
+	req.SigningPassphrase = passphrase
+	if err := protect(req, keys); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestDetachedSignatureVerifiesWithExportedPublicKey(t *testing.T) {
 	root := t.TempDir()
 	password := "signing test passphrase"
@@ -221,12 +276,18 @@ func TestDetachedSignatureVerifiesWithExportedPublicKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if info := describeKeys(verificationKeys)[0]; info.CanSign || info.SigningPassphraseRequired {
+		t.Fatal("a public key should not prompt for a signing passphrase")
+	}
 	message := []byte("Cat OpenPGP test message")
 	source := filepath.Join(root, "message.txt")
 	if err := os.WriteFile(source, message, 0600); err != nil {
 		t.Fatal(err)
 	}
 	signature := filepath.Join(root, "message.sig.asc")
+	if err := protect(request{Files: []string{source}, Output: signature, SigningKey: id}, verificationKeys); operationErrorCode(err) != "signingKeyUnavailable" {
+		t.Fatalf("expected an unavailable signing key, got %v", err)
+	}
 	if err := protect(request{
 		Files: []string{source}, Armor: true, Output: signature, SigningKey: id, SigningPassphrase: password,
 	}, openpgp.EntityList{entity}); err != nil {
@@ -291,7 +352,7 @@ func TestKeyringRetainsRevocationAndPrivateKeyAcrossPublicImports(t *testing.T) 
 		t.Fatal("keyring lost its private key or duplicated a revocation")
 	}
 	info := describeKeys(keys)[0]
-	if info.Validity != "revoked" || info.CanEncrypt || info.CanSign {
+	if info.Validity != "revoked" || info.CanEncrypt || info.CanSign || info.SigningPassphraseRequired {
 		t.Fatal("revoked key remains usable")
 	}
 }

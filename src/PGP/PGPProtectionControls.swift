@@ -12,13 +12,23 @@ extension PGPKey {
 struct PGPSecretField: View {
     let title: String
     @Binding var text: String
+    var error: String?
+    var reserveErrorSpace = false
 
     var body: some View {
-        HStack(spacing: 7) {
-            Image(systemName: "lock").foregroundStyle(.secondary).accessibilityHidden(true)
-            SecureField(title, text: $text).labelsHidden().accessibilityLabel(title)
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 7) {
+                Image(systemName: "lock").foregroundStyle(.secondary).accessibilityHidden(true)
+                SecureField(title, text: $text).labelsHidden().accessibilityLabel(title)
+                    .accessibilityHint(error ?? "")
+            }
+            .modifier(ToolFieldStyle(invalid: error != nil))
+            if let error {
+                ToolFieldError(error)
+            } else if reserveErrorSpace {
+                Text(" ").font(.callout).hidden()
+            }
         }
-        .modifier(ToolFieldStyle())
     }
 }
 

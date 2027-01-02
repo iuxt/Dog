@@ -33,6 +33,10 @@ struct ArchiveEditor: Sendable {
     let stamp: Stamp
     private let hasMacMetadata: Bool
 
+    func isHiddenMetadataDirectory(_ name: String) -> Bool {
+        hasMacMetadata && name.lowercased() == "__macosx"
+    }
+
     // macOS hides AppleDouble sidecars when reading ZIPs. Recognize only
     // metadata attached to a visible entry, never arbitrary hidden payloads.
     private static func isMetadata(_ path: String) -> Bool {
