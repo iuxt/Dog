@@ -15,6 +15,68 @@ precondition(FinderAction.path.clipboard(batch.urls) == file.path + "\n" + secon
 precondition(FinderAction.name.clipboard(batch.urls) == "英文 space.tar.gz\nb.md")
 precondition(FinderAction.stem.clipboard(batch.urls) == "英文 space.tar\nb")
 var config = FinderConfiguration()
+precondition(Set(FinderAction.allCases.map { $0.label.icon }).count == FinderAction.allCases.count)
+precondition(PGPAction.allCases.map(\.icon) == [.sign, .unlock, .verify])
+precondition(ArchiveShortcut.zip.icon(grouped: true) == nil)
+precondition(ArchiveShortcut.zip.icon(grouped: false) == .compress)
+precondition(ArchiveShortcut.extract.icon(grouped: false) == .extract)
+for grouped in [true, false] {
+    precondition(ArchiveShortcut.autoExtract.icon(grouped: grouped) == .autoExtract)
+    precondition(ArchiveShortcut.browse.icon(grouped: grouped) == .browse)
+    precondition(ArchiveShortcut.encryptedZip.icon(grouped: grouped) == .lock)
+    precondition(ArchiveShortcut.separateSevenZip.icon(grouped: grouped) == .separate)
+    precondition(ArchiveShortcut.separateZipAndDelete.icon(grouped: grouped) == .trash)
+}
+for grouped in [false, true] {
+    var menu = FinderConfiguration()
+    menu.grouped = grouped
+    menu.terminal = FinderApp.terminals.first { $0.name == "Ghostty" }!
+    menu.editor = FinderApp.editors.first { $0.name == "Zed" }!
+    let parent = grouped ? "Dog" : nil
+    precondition(menu.highlightIcon(for: "Dog", parent: nil) == (grouped ? .dog : nil))
+    precondition(menu.highlightIcon(for: "复制路径", parent: grouped ? nil : "Dog") == nil)
+    precondition(menu.highlightIcon(for: "在终端中打开", parent: parent) == nil)
+    for (title, icon) in [("在Ghostty中打开", FinderIcon.terminal), ("在Ghostty中打开所在目录", .terminal),
+                          ("用 Zed 打开", .editor), ("复制当前目录路径", .path), ("复制路径", .path),
+                          ("复制文件名", .name), ("复制文件夹名称", .name), ("复制文件名（不含扩展名）", .stem)] {
+        precondition(menu.highlightIcon(for: title, parent: parent) == icon)
+    }
+    precondition(menu.highlightIcon(for: "纯文本  (.txt)", parent: "新建文件") == .template)
+    precondition(menu.highlightIcon(for: "管理模板…", parent: "新建文件") == .manage)
+    precondition(menu.highlightIcon(for: "管理模板…", parent: parent) == nil)
+    var conflicting = menu
+    conflicting.templates = [FinderTemplate(title: "管理模板…", filename: "README")]
+    precondition(conflicting.highlightIcon(for: "管理模板…", parent: "新建文件") == nil)
+    conflicting.templates[0].filename = "README.md"
+    precondition(conflicting.highlightIcon(for: "管理模板…", parent: "新建文件") == .manage)
+    precondition(conflicting.highlightIcon(for: "管理模板…  (.md)", parent: "新建文件") == .template)
+    for operation in PGPAction.allCases {
+        precondition(menu.highlightIcon(for: operation.title, parent: "OpenPGP") == operation.icon)
+    }
+    precondition(menu.highlightIcon(for: "隐藏所选项目", parent: "隐藏与取消隐藏") == nil)
+    menu.disabled = [.name, .newFile, .pgp]
+    precondition(menu.highlightIcon(for: "复制文件夹名称", parent: parent) == nil)
+    precondition(menu.highlightIcon(for: "管理模板…", parent: "新建文件") == nil)
+    precondition(menu.highlightIcon(for: PGPAction.verify.title, parent: "OpenPGP") == nil)
+    precondition(menu.highlightIcon(for: "隐藏所选项目", parent: "隐藏与取消隐藏") == .hide)
+    precondition(menu.highlightIcon(for: "取消隐藏", parent: "隐藏与取消隐藏") == .reveal)
+    precondition(menu.highlightIcon(for: "计算哈希值", parent: parent) == .checksum)
+    precondition(menu.highlightIcon(for: "SHA-256", parent: "计算哈希值") == nil)
+    for nested in [true, false] {
+        menu.archiveMenu.grouped = nested
+        precondition(menu.highlightIcon(for: "压缩", parent: parent) == (nested ? .compress : nil))
+        for shortcut in ArchiveShortcut.allCases {
+            let section = shortcut.action.label.title
+            let icon = menu.archiveMenu.disabled.contains(shortcut) ? nil : shortcut.icon(grouped: nested)
+            precondition(menu.highlightIcon(for: shortcut.title, parent: nested ? section : parent) == icon)
+            precondition(menu.highlightIcon(for: shortcut.title, parent: nested ? parent : section) == nil)
+        }
+    }
+    menu.icons = false
+    precondition(menu.highlightIcon(for: "Dog", parent: nil) == nil)
+    precondition(menu.highlightIcon(for: "复制路径", parent: parent) == nil)
+    precondition(menu.highlightIcon(for: "取消隐藏", parent: "隐藏与取消隐藏") == nil)
+}
 precondition(config.actions(for: background) == [.newFile, .terminal, .editor, .path])
 precondition(config.actions(for: folder) == [.newFile, .terminal, .editor, .path, .name, .compress])
 precondition(config.actions(for: batch) == [.editor, .path, .name, .stem, .compress, .pgp])

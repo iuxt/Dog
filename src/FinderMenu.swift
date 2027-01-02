@@ -1,23 +1,29 @@
 import Foundation
 
+enum FinderIcon: String, CaseIterable {
+    case newFile, terminal, editor, path, name, stem, checksum, hide, compress, extract, pgp
+    case template, manage, reveal, browse, autoExtract, lock, separate, trash, sign, unlock, verify
+    case dog = "DogMenuTemplate"
+}
+
 enum FinderAction: String, Codable, CaseIterable, Identifiable {
     case newFile, terminal, editor, path, name, stem, checksum, visibility, compress, extract, pgp
 
     var id: Self { self }
 
-    var label: (title: String, icon: String) {
+    var label: (title: String, icon: FinderIcon) {
         switch self {
-        case .newFile: return ("新建文件", "doc.badge.plus")
-        case .terminal: return ("在终端中打开", "terminal")
-        case .editor: return ("在编辑器中打开", "chevron.left.forwardslash.chevron.right")
-        case .path: return ("复制路径", "link")
-        case .name: return ("复制文件名", "doc.on.doc")
-        case .stem: return ("复制文件名（不含扩展名）", "text.alignleft")
-        case .checksum: return ("计算哈希值", "number")
-        case .compress: return ("压缩", "archivebox")
-        case .extract: return ("解压", "arrow.up.bin")
-        case .pgp: return ("OpenPGP", "lock.shield")
-        case .visibility: return ("隐藏与取消隐藏", "eye.slash")
+        case .newFile: return ("新建文件", .newFile)
+        case .terminal: return ("在终端中打开", .terminal)
+        case .editor: return ("在编辑器中打开", .editor)
+        case .path: return ("复制路径", .path)
+        case .name: return ("复制文件名", .name)
+        case .stem: return ("复制文件名（不含扩展名）", .stem)
+        case .checksum: return ("计算哈希值", .checksum)
+        case .compress: return ("压缩", .compress)
+        case .extract: return ("解压", .extract)
+        case .pgp: return ("OpenPGP", .pgp)
+        case .visibility: return ("隐藏与取消隐藏", .hide)
         }
     }
 
@@ -102,6 +108,11 @@ struct FinderTemplate: Identifiable, Codable, Equatable {
     var content: Content = .empty
     var imported: Bool { content == .imported }
 
+    var menuTitle: String {
+        let ext = (filename as NSString).pathExtension
+        return title + (ext.isEmpty ? "" : "  (.\(ext))")
+    }
+
     var valid: Bool {
         !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && Self.validName(filename)
     }
@@ -154,12 +165,14 @@ struct FinderConfiguration: Codable {
         set { archiveOverrides = newValue }
     }
 
+    private func enabled(_ action: FinderAction) -> Bool {
+        guard !disabled.contains(action) else { return false }
+        if action == .compress || action == .extract { return !archiveMenu.shortcuts(for: action).isEmpty }
+        return true
+    }
+
     func actions(for target: FinderTarget) -> [FinderAction] {
-        order.filter { action in
-            guard !disabled.contains(action), action.supports(target) else { return false }
-            if action == .compress || action == .extract { return !archiveMenu.shortcuts(for: action).isEmpty }
-            return true
-        }
+        order.filter { $0.supports(target) && enabled($0) }
     }
 
     func accepts(_ request: FinderRequest) -> Bool {
@@ -170,6 +183,59 @@ struct FinderConfiguration: Codable {
             return archiveMenu.shortcuts(for: shortcut.action).contains(shortcut)
         }
         return true
+    }
+}
+
+extension FinderConfiguration {
+    static let group = (title: "Dog", icon: FinderIcon.dog)
+    static let manage = (title: "管理模板…", icon: FinderIcon.manage)
+    static let hide = (title: "隐藏所选项目", icon: FinderIcon.hide)
+    static let reveal = (title: "取消隐藏", icon: FinderIcon.reveal)
+
+    enum Context: CaseIterable { case file, folder, background }
+
+    func menuTitle(for action: FinderAction, in context: Context) -> String {
+        switch action {
+        case .terminal: context == .file ? "在\(terminal.name)中打开所在目录" : "在\(terminal.name)中打开"
+        case .editor: "用 \(editor.name) 打开"
+        case .path where context == .background: "复制当前目录路径"
+        case .name where context == .folder: "复制文件夹名称"
+        default: action.label.title
+        }
+    }
+
+    // Finder exposes the highlighted title and its immediate parent, not the original target.
+    func highlightIcon(for title: String, parent: String?) -> FinderIcon? {
+        guard icons else { return nil }
+        if grouped && parent == nil && title == Self.group.title {
+            return order.contains(where: enabled) ? Self.group.icon : nil
+        }
+        let root = grouped ? Self.group.title : nil
+        for action in order where enabled(action) {
+            let label = action.label
+            if action == .compress || action == .extract {
+                let options = archiveMenu
+                if parent == (options.grouped ? label.title : root),
+                   let match = options.shortcuts(for: action).first(where: { $0.title == title }) {
+                    return match.icon(grouped: options.grouped)
+                }
+                if !options.grouped { continue }
+            }
+            if parent == root && Context.allCases.contains(where: { menuTitle(for: action, in: $0) == title }) {
+                return label.icon
+            }
+            guard parent == label.title else { continue }
+            switch action {
+            case .newFile:
+                let matchesTemplate = templates.contains { $0.menuTitle == title }
+                if title == Self.manage.title { return matchesTemplate ? nil : Self.manage.icon }
+                return matchesTemplate ? .template : nil
+            case .pgp: return PGPAction.allCases.first { $0.title == title }?.icon
+            case .visibility: return [Self.hide, Self.reveal].first { $0.title == title }?.icon
+            default: return nil
+            }
+        }
+        return nil
     }
 }
 
@@ -186,6 +252,14 @@ enum PGPAction: String, Codable, CaseIterable {
         case .protect: "签名或加密…"
         case .decrypt: "解密…"
         case .verify: "验证分离签名…"
+        }
+    }
+
+    var icon: FinderIcon {
+        switch self {
+        case .protect: .sign
+        case .decrypt: .unlock
+        case .verify: .verify
         }
     }
 
@@ -284,11 +358,13 @@ enum ArchiveShortcut: String, Codable, CaseIterable, Identifiable {
         }
     }
 
-    var icon: String? {
-        if deletesSources { return "trash" }
-        if self == .browse { return "doc.zipper" }
-        if separately { return "square.stack" }
-        return operation?.isEncryptedCompression == true ? "lock" : nil
+    func icon(grouped: Bool) -> FinderIcon? {
+        if deletesSources { return .trash }
+        if self == .browse { return .browse }
+        if self == .autoExtract { return .autoExtract }
+        if separately { return .separate }
+        if operation?.isEncryptedCompression == true { return .lock }
+        return grouped ? nil : action.label.icon
     }
 }
 

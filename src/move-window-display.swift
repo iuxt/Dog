@@ -908,35 +908,53 @@ final class TileSelection: ObservableObject {
 struct TilePickerView: View {
     let choices: [TileChoice]
     @ObservedObject var selection: TileSelection
+    static let rowHeight: CGFloat = 50
+    static let headerHeight: CGFloat = 54
+    static let footerHeight: CGFloat = 68
+    static let listInset: CGFloat = 8
+
+    static func size(count: Int, in area: NSSize) -> NSSize {
+        let height = headerHeight + footerHeight + 2 * listInset + rowHeight * CGFloat(min(count, 9))
+        return NSSize(width: min(520, area.width), height: min(height, area.height))
+    }
 
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Text("选择平铺窗口").font(.headline)
+                Label("选择平铺窗口", systemImage: "rectangle.split.2x2")
+                    .font(.system(size: 16, weight: .semibold))
                 Spacer()
-                Text("已选 \(selection.indices.count) / 4").foregroundColor(.secondary)
-            }.padding(16)
-            Divider()
+                Text("已选 \(selection.indices.count) / 4").monospacedDigit().foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 6)
+            .frame(height: Self.headerHeight)
             ScrollViewReader { proxy in
                 ScrollView {
                     VStack(spacing: 0) {
                         ForEach(choices.indices, id: \.self) { index in
                             row(index).id(index)
                         }
-                    }.padding(.horizontal, 8)
+                    }
                 }
                 .onReceive(selection.$cursor.dropFirst()) { index in proxy.scrollTo(index) }
             }
-            Divider()
-            HStack {
-                Text("数字键或点击选择，按选择顺序平铺").font(.caption).foregroundColor(.secondary)
-                Spacer()
+            .padding(.vertical, Self.listInset)
+            .modifier(ToolGlassGroup(horizontalPadding: Self.listInset))
+            HStack(spacing: 10) {
+                Text("数字键或点击选择，按选择顺序平铺").font(.callout).foregroundStyle(.secondary)
+                    .padding(.leading, 4)
+                Spacer(minLength: 0)
                 Button("取消") { NSApp.stopModal(withCode: .cancel) }
+                    .modifier(ToolGlassButton())
                 Button("平铺") { NSApp.stopModal(withCode: .OK) }
                     .keyboardShortcut(.defaultAction)
                     .disabled(selection.indices.isEmpty)
-            }.padding(16)
+                    .modifier(ToolGlassButton(prominent: true))
+            }
+            .controlSize(.large)
+            .frame(height: Self.footerHeight)
         }
+        .padding(.horizontal, 16)
         .id(ObjectIdentifier(selection))
         .ignoresSafeArea()
     }
@@ -950,19 +968,21 @@ struct TilePickerView: View {
                     .frame(width: 16)
                 if let icon = choice.icon { Image(nsImage: icon).resizable().frame(width: 32, height: 32) }
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(verbatim: choice.title).lineLimit(1).truncationMode(.middle)
-                    Text(verbatim: choice.app).font(.caption).foregroundColor(.secondary)
+                    Text(verbatim: choice.title).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
+                    Text(verbatim: choice.app).font(.callout).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Spacer()
                 Image(systemName: position.map { "\($0 + 1).circle.fill" } ?? "circle")
-                    .font(.title2).foregroundColor(position == nil ? .secondary : .accentColor)
+                    .font(.title2).foregroundStyle(position == nil ? Color.secondary : Color.white, Color.accentColor)
+                    .accessibilityHidden(true)
             }
-            .padding(.horizontal, 10).frame(height: 50)
-            .background(RoundedRectangle(cornerRadius: 8)
+            .padding(.horizontal, 10).frame(height: Self.rowHeight)
+            .background(RoundedRectangle(cornerRadius: 12)
                 .fill(selection.cursor == index ? Color.accentColor.opacity(0.12) : Color.clear))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityValue(position.map { "已选，第 \($0 + 1) 个" } ?? "未选择")
         .disabled(position == nil && selection.indices.count == 4)
         .help(choice.title)
     }
@@ -987,10 +1007,18 @@ private enum TilePicker {
                                     backing: .buffered, defer: false)
         panel.titleVisibility = .hidden
         panel.titlebarAppearsTransparent = true
+        for button in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
+            panel.standardWindowButton(button)?.isHidden = true
+        }
         panel.level = .floating
         panel.hidesOnDeactivate = false
         panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
-        panel.contentView = host
+        panel.titlebarSeparatorStyle = .none
+        let backdrop = NSVisualEffectView.toolBackdrop(in: panel)
+        backdrop.state = .active
+        host.frame = backdrop.bounds
+        host.autoresizingMask = [.width, .height]
+        backdrop.addSubview(host)
         return panel
     }()
 }
@@ -1004,7 +1032,7 @@ func pickTiles(_ choices: [TileChoice], on screen: NSScreen) -> [Int]? {
     let app = NSApplication.shared
     let selection = TileSelection(count: choices.count)
     let area = screen.visibleFrame
-    let size = NSSize(width: min(500, area.width), height: min(110 + 50 * CGFloat(min(9, choices.count)), area.height))
+    let size = TilePickerView.size(count: choices.count, in: area.size)
     let panel = TilePicker.panel
     TilePicker.host.rootView = TilePickerView(choices: choices, selection: selection)
     panel.setContentSize(size)

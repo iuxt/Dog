@@ -4,7 +4,12 @@ import Foundation
 struct ArchiveFormState {
     static let volumeSizePresets = ["5 MB", "100 MB", "700 MiB", "4.7 GB", "4095 MiB"]
 
-    var format = ArchiveCompressionFormat(rawValue: UserDefaults.standard.string(forKey: "archiveCompressionFormat") ?? "") ?? .zip
+    var format = ArchiveCompressionFormat(rawValue: UserDefaults.standard.string(forKey: "archiveCompressionFormat") ?? "") ?? .zip {
+        didSet {
+            if format != .sevenZip { windowsSelfExtracting = false }
+            if format != .zip { zipUsesAES256 = true }
+        }
+    }
     private var archiveLevel = ArchiveCompressionLevel.loadDefault(from: UserDefaults.standard)
     private var zlibLevel = ArchiveCompressionLevel.normal
     var level: ArchiveCompressionLevel {
@@ -21,7 +26,20 @@ struct ArchiveFormState {
             else if diskImageFormat == .zlib && newValue != .store { zlibLevel = newValue }
         }
     }
-    var encrypted: Bool { !password.isEmpty || !confirmation.isEmpty }
+    // Don't allow an empty protected archive or silently discard a password after a format change.
+    private var requestsPassword = false
+    var passwordProtection: Bool {
+        get { requestsPassword || !password.isEmpty || !confirmation.isEmpty }
+        set {
+            if newValue {
+                requestsPassword = true
+            } else {
+                clearPassword()
+                zipUsesAES256 = true
+                encryptFileNames = true
+            }
+        }
+    }
     var password = ""
     var confirmation = ""
     var solid = true
@@ -69,7 +87,7 @@ struct ArchiveFormState {
     var passwordsMatch: Bool { password.utf8.elementsEqual(confirmation.utf8) }
 
     var passwordError: String? {
-        guard encrypted else { return nil }
+        guard !password.isEmpty || !confirmation.isEmpty else { return nil }
         if password.isEmpty { return "请先填写密码。" }
         if !ArchiveService.isValidPassword(password) {
             return ArchiveError.invalidPassword.localizedDescription
@@ -85,7 +103,7 @@ struct ArchiveFormState {
 
     var canCompress: Bool {
         volumeSizeError == nil && (format != .dmg || ArchiveService.isValidVolumeName(volumeName))
-            && (!encrypted || (!password.isEmpty && passwordsMatch && passwordError == nil && format.supportsPassword))
+            && (!passwordProtection || (format.supportsPassword && canSubmitPassword(for: format.operation(encrypted: true))))
     }
 
     func canSubmitPassword(for operation: ArchiveOperation) -> Bool {
@@ -94,6 +112,7 @@ struct ArchiveFormState {
     }
 
     mutating func clearPassword() {
+        requestsPassword = false
         password = ""
         confirmation = ""
     }

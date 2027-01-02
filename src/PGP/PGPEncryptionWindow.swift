@@ -1,30 +1,44 @@
 import SwiftUI
 
-/// Rows share the same immutable plan as the output controls.
-struct PGPOutputPreview: View {
+/// Show the same destinations the user will submit, including per-file folders.
+private struct PGPOutputPreview: View {
     let jobs: [PGPEncryptionJob]
-    let signsOnly: Bool
 
     var body: some View {
-        GroupBox {
+        if jobs.count == 1, let destination = jobs.first?.destination {
+            row(destination)
+        } else {
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 4) {
+                LazyVStack(alignment: .leading, spacing: 0) {
                     ForEach(jobs, id: \.files) { job in
-                        Label(job.destination.path, systemImage: signsOnly ? "signature" : "lock.doc")
-                            .lineLimit(1).truncationMode(.middle)
-                            .help(job.destination.path)
+                        row(job.destination).frame(height: 28)
                     }
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .frame(height: CGFloat(12 + 20 * min(jobs.count, 3)))
+            .frame(height: CGFloat(28 * min(jobs.count, 3)))
         }
+    }
+
+    private func row(_ url: URL) -> some View {
+        let parent = url.deletingLastPathComponent()
+        return HStack(spacing: 8) {
+            Image(nsImage: NSWorkspace.shared.icon(for: .folder))
+                .resizable().frame(width: 24, height: 24).accessibilityHidden(true)
+            Text(parent.lastPathComponent.isEmpty ? "/" : parent.lastPathComponent)
+                .foregroundStyle(.secondary)
+            Image(systemName: "chevron.right").font(.caption.weight(.medium)).foregroundStyle(.secondary)
+            Text(url.lastPathComponent).fontWeight(.medium).layoutPriority(1)
+        }
+        .lineLimit(1).truncationMode(.middle)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .help(url.path)
+        .accessibilityElement(children: .combine).accessibilityLabel(url.path)
     }
 }
 
 struct PGPEncryptionView: View {
+    static let title = "OpenPGP 签名与加密"
+
     private struct Result: Identifiable {
         let input: URL
         let output: URL?
@@ -40,7 +54,7 @@ struct PGPEncryptionView: View {
     @State private var sign = false
     @State private var encryptForSelf = false
     @State private var encryptForOthers = true
-    @State private var encryptWithPassword = false
+    @State private var passwordChoice: Bool?
     @State private var signerID: String?
     @State private var selfID: String?
     @State private var selected: Set<String> = []
@@ -60,22 +74,14 @@ struct PGPEncryptionView: View {
 
     private var signingKeys: [PGPKey] { keys.filter(\.canSign) }
     private var ownKeys: [PGPKey] { keys.filter { $0.hasEncryptionSecret && $0.recipient != nil } }
-    private var recipients: [PGPRecipient] { keys.compactMap(\.recipient) }
+    private var recipients: [PGPKey] { keys.filter(\.canEncrypt) }
+    private var encryptWithPassword: Bool { passwordChoice ?? false }
     private var encrypts: Bool { encryptForSelf || encryptForOthers || encryptWithPassword }
     private var signsOnly: Bool { sign && !encrypts }
     private var jobs: [PGPEncryptionJob] {
         output.jobs(files: files, detachedSignature: signsOnly)
     }
     private var outputs: [URL] { results.compactMap(\.output) }
-
-    private func filterRecipients(_ recipients: [PGPRecipient], query: String) -> [PGPRecipient] {
-        guard !query.isEmpty else { return recipients }
-        let fingerprintQuery = query.filter { !$0.isWhitespace }
-        return recipients.filter { recipient in
-            recipient.fingerprint.localizedCaseInsensitiveContains(fingerprintQuery)
-                || recipient.userIDs.contains { $0.localizedStandardContains(query) }
-        }
-    }
 
     private var actionKey: String {
         if signsOnly { return "签名" }
@@ -99,288 +105,205 @@ struct PGPEncryptionView: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            titleBar.background(heightReader)
             ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    if task != nil || finished {
-                        resultsView
-                    } else {
-                        protectionOptions
-                        Divider()
-                        outputOptions
-                    }
+                Group {
+                    if configuring { form } else { resultsView }
                 }
-                .padding(20)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 17)
+                .padding(.vertical, 5)
                 .fixedSize(horizontal: false, vertical: true)
+                .background(heightReader)
             }
-
-            VStack(spacing: 0) {
-                Divider()
-                footer.padding(.horizontal, 20).padding(.vertical, 12)
+            footer
+                .padding([.horizontal, .bottom], 18)
+                .padding(.top, 12)
+                .background(heightReader)
+        }
+        .ignoresSafeArea(.container, edges: .top)
+        .onChange(of: signsOnly) { _ in output.outputFile = nil }
+        .onChange(of: signerID) { _ in signingPassphrase = "" }
+        .onChange(of: sign) { _ in if !sign { signingPassphrase = "" } }
+        .onChange(of: encryptWithPassword) { _ in
+            if !encryptWithPassword {
+                password = ""
+                confirmation = ""
             }
         }
-        .onChange(of: signsOnly) { _ in output.outputFile = nil }
         .task(id: refreshID) { await loadKeys() }
         .onDisappear { task?.cancel() }
     }
 
-    private var protectionOptions: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                if files.count == 1, let file = files.first {
-                    Label(file.lastPathComponent, systemImage: "doc")
-                        .lineLimit(1).truncationMode(.middle).help(file.path)
-                        .font(.headline)
-                } else {
-                    Label(String(format: "已选择 %lld 个文件", Int64(files.count)), systemImage: "doc.on.doc")
-                        .font(.headline)
+    private var configuring: Bool { task == nil && !finished }
+
+    // Keep the window still while results arrive, then fit the final list once.
+    @ViewBuilder private var heightReader: some View {
+        if configuring || finished { ToolFormHeightReader() }
+    }
+
+    private var titleBar: some View {
+        Label(Self.title, systemImage: "lock.shield")
+            .font(.system(size: 15, weight: .semibold))
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .overlay(alignment: .trailing) {
+                if configuring {
+                    if loading {
+                        ProgressView().controlSize(.small).frame(width: 30).accessibilityLabel("正在加载密钥")
+                    } else {
+                        Button { refreshID += 1 } label: {
+                            Image(systemName: "arrow.clockwise").font(.system(size: 14, weight: .medium))
+                                .frame(width: 30, height: 30).contentShape(Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .modifier(ToolGlassCapsule())
+                        .help("刷新密钥").accessibilityLabel("刷新密钥")
+                    }
                 }
-                Spacer()
-                if loading { ProgressView().controlSize(.small) }
-                Button { refreshID += 1 } label: { Image(systemName: "arrow.clockwise") }
-                    .help("刷新")
-                    .accessibilityLabel("刷新")
-                    .disabled(loading)
             }
+            .padding(.horizontal, 16)
+    }
+
+    private var form: some View {
+        VStack(alignment: .leading, spacing: 11) {
+            HStack(spacing: 12) {
+                ToolSourceSummary(files: files, multipleLabel: "文件")
+                if encrypts { PGPFormatMenu(format: $output.format) }
+            }
+            .padding(.trailing, 5)
             if let keyError {
-                Label(keyError, systemImage: "exclamationmark.circle")
-                    .foregroundStyle(.secondary)
+                Label(keyError, systemImage: "exclamationmark.circle").foregroundStyle(.secondary)
             }
-            option("为他人加密", isOn: $encryptForOthers) {
-                recipientPicker
-            }
-            .disabled(loading)
-            option("签名身份", isOn: $sign) {
-                keyPicker("签名密钥", keys: signingKeys, selection: $signerID, emptyKey: "没有可用的签名密钥。")
-                if signerID != nil {
-                    SecureField("签名密钥口令（如有）", text: $signingPassphrase)
-                        .textFieldStyle(.roundedBorder)
-                        .accessibilityLabel("签名密钥口令（如有）")
-                    if !signingPassphrase.isEmpty, !PGPService.acceptsDecryptionPassphrase(signingPassphrase) {
-                        Text("请输入单行密码（UTF-8 编码最多 511 字节）。")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                }
-            }
-            .disabled(loading)
-            .onChange(of: signerID) { _ in signingPassphrase = "" }
-            .onChange(of: sign) { _ in if !sign { signingPassphrase = "" } }
-            option("为自己加密", isOn: $encryptForSelf) {
-                keyPicker("为自己加密", keys: ownKeys, selection: $selfID, emptyKey: "没有可用的个人加密密钥。")
-            }
-            .disabled(loading)
-            option("使用密码加密", isOn: $encryptWithPassword) {
-                Text("知道此密码的人都可以解密文件。")
-                    .font(.callout).foregroundStyle(.secondary)
-                HStack {
-                    SecureField("密码", text: $password)
-                    SecureField("确认密码", text: $confirmation)
-                }
-                .textFieldStyle(.roundedBorder)
-                if !password.isEmpty, !PGPService.acceptsDecryptionPassphrase(password) {
-                    Text("请输入单行密码（UTF-8 编码最多 511 字节）。")
-                        .font(.caption).foregroundStyle(.secondary)
-                } else if !confirmation.isEmpty, !password.utf8.elementsEqual(confirmation.utf8) {
-                    Text("两次输入的密码不一致。")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-            }
-            .onChange(of: encryptWithPassword) { _ in
-                if !encryptWithPassword {
-                    password = ""
-                    confirmation = ""
+            recipientOptions
+            protectionOptions
+            outputOptions
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var recipientOptions: some View {
+        let available = recipients
+        let summary = selected.isEmpty ? "请选择收件人" : "已选 \(selected.count) 人"
+        return VStack(alignment: .leading, spacing: 0) {
+            option("为他人加密", icon: "person.2", isOn: $encryptForOthers,
+                   detail: encryptForOthers && !available.isEmpty ? summary : nil)
+            if encryptForOthers {
+                if !available.isEmpty {
+                    PGPRecipientPicker(keys: available, selected: $selected, search: $search)
+                        .padding(.bottom, 7)
+                } else if !loading && keyError == nil {
+                    hint("请在设置 → 工具 → OpenPGP 中导入收件人公钥，然后刷新。")
                 }
             }
         }
+        .disabled(loading)
+        .modifier(ToolGlassGroup())
     }
 
-    private func option<Content: View>(_ title: String, isOn: Binding<Bool>, @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Toggle(isOn: isOn) { Text(title).fontWeight(.medium) }
-                .toggleStyle(.checkbox)
-            if isOn.wrappedValue {
-                VStack(alignment: .leading, spacing: 6, content: content)
-                    .padding(.leading, 20)
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func keyPicker(_ title: String, keys: [PGPKey], selection: Binding<String?>, emptyKey: String) -> some View {
-        if !keys.isEmpty {
-            Picker(title, selection: selection) {
-                if selection.wrappedValue == nil {
-                    Text("选择密钥…").tag(nil as String?)
-                }
-                ForEach(keys) { key in
-                    Text("\(key.primaryIdentity ?? key.fingerprint) · \(key.fingerprint.suffix(16))")
-                        .tag(Optional(key.id))
-                }
-            }
-            .labelsHidden()
-            .pickerStyle(.menu)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .accessibilityLabel(title)
-            .help(selection.wrappedValue ?? "")
-            .disabled(loading)
-        } else if !loading && keyError == nil {
-            Text(emptyKey).font(.callout).foregroundStyle(.secondary)
-        }
-    }
-
-    @ViewBuilder private var recipientPicker: some View {
-        let recipients = self.recipients
-        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
-        let matches = filterRecipients(recipients, query: query)
-        let matchingIDs = Set(matches.map(\.id))
-        let rowHeight: CGFloat = 44
-
-        if !recipients.isEmpty {
-            GroupBox {
-                VStack(spacing: 0) {
-                    VStack(spacing: 8) {
-                        recipientSearchBar
-                        recipientSelectionActions(matchingIDs: matchingIDs, searching: !query.isEmpty)
-                    }
-                    .padding(10)
-                    .background(Color.primary.opacity(0.035))
-
-                    Divider()
-
-                    Group {
-                        if matches.isEmpty {
-                            Text("没有匹配的 PGP 收件人。")
-                                .foregroundStyle(.secondary)
-                                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        } else {
-                            ScrollView {
-                                LazyVStack(spacing: 0) {
-                                    ForEach(matches) { recipient in
-                                        recipientRow(recipient)
-                                            .frame(height: rowHeight)
-                                            .overlay(alignment: .top) {
-                                                if recipient.id != matches.first?.id {
-                                                    Divider().padding(.leading, 36)
-                                                        .allowsHitTesting(false)
-                                                }
-                                            }
-                                    }
-                                }
+    private var protectionOptions: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Group {
+                option("签名身份", icon: "signature", isOn: $sign)
+                if sign {
+                    if !signingKeys.isEmpty {
+                        HStack(spacing: 11) {
+                            PGPKeyPicker(title: "签名密钥", keys: signingKeys, selection: $signerID)
+                            if signerID != nil {
+                                PGPSecretField(title: "签名密钥口令（如有）", text: $signingPassphrase)
+                                    .frame(minWidth: 185, maxWidth: 235)
                             }
                         }
+                        .padding(.bottom, 13)
+                        if !signingPassphrase.isEmpty, !PGPService.acceptsDecryptionPassphrase(signingPassphrase) {
+                            hint("请输入单行密码（UTF-8 编码最多 511 字节）。")
+                        }
+                    } else if !loading && keyError == nil {
+                        hint("没有可用的签名密钥。")
                     }
-                    .frame(height: rowHeight * CGFloat(min(recipients.count, 5)))
+                }
+                Divider().padding(.leading, 32)
+                option("为自己加密", icon: "person.crop.circle", isOn: $encryptForSelf)
+                if encryptForSelf {
+                    if !ownKeys.isEmpty {
+                        PGPKeyPicker(title: "为自己加密", keys: ownKeys, selection: $selfID)
+                            .padding(.bottom, 13)
+                    } else if !loading && keyError == nil {
+                        hint("没有可用的个人加密密钥。")
+                    }
                 }
             }
-        } else if !loading && keyError == nil {
-            Text("请在设置 → 工具 → OpenPGP 中导入收件人公钥，然后刷新。")
-                .font(.callout).foregroundStyle(.secondary)
+            .disabled(loading)
+            Divider().padding(.leading, 32)
+            option("使用密码加密", icon: "lock", isOn: Binding(get: { encryptWithPassword }, set: { passwordChoice = $0 }))
+            if encryptWithPassword {
+                hint("知道此密码的人都可以解密文件。")
+                HStack(spacing: 11) {
+                    PGPSecretField(title: "密码", text: $password)
+                    PGPSecretField(title: "确认密码", text: $confirmation)
+                }
+                .padding(.bottom, 13)
+                if !password.isEmpty, !PGPService.acceptsDecryptionPassphrase(password) {
+                    hint("请输入单行密码（UTF-8 编码最多 511 字节）。")
+                } else if !confirmation.isEmpty, !password.utf8.elementsEqual(confirmation.utf8) {
+                    hint("两次输入的密码不一致。")
+                }
+            }
         }
+        .modifier(ToolGlassGroup())
     }
 
-    private var recipientSearchBar: some View {
-        TextField("按姓名、邮箱或指纹搜索", text: $search)
-    }
-
-    private func recipientSelectionActions(matchingIDs: Set<String>, searching: Bool) -> some View {
-        HStack(spacing: 8) {
-            Button(searching ? "全选结果" : "全选") {
-                selected.formUnion(matchingIDs)
-            }
-            .disabled(matchingIDs.isSubset(of: selected))
-
-            Button(searching ? "反选结果" : "反选") {
-                selected.formSymmetricDifference(matchingIDs)
-            }
-            .disabled(matchingIDs.isEmpty)
-
-            Button("清除选择") { selected.removeAll() }
-                .disabled(selected.isEmpty)
-
-            Spacer(minLength: 0)
-            Text(String(format: "已选择 %lld 项", Int64(selected.count)))
-                .monospacedDigit()
-                .foregroundStyle(.secondary)
-        }
-        .controlSize(.small)
-        .font(.callout)
-    }
-
-    private func recipientRow(_ recipient: PGPRecipient) -> some View {
-        let selection = Binding(
-            get: { selected.contains(recipient.id) },
-            set: { checked in
-                if checked { selected.insert(recipient.id) } else { selected.remove(recipient.id) }
-            }
-        )
-        let isSelected = selection.wrappedValue
-        return Button {
-            selection.wrappedValue.toggle()
-        } label: {
+    private func option(_ title: String, icon: String, isOn: Binding<Bool>, detail: String? = nil) -> some View {
+        HStack(spacing: 10) {
             HStack(spacing: 10) {
-                Image(systemName: isSelected ? "checkmark.square.fill" : "square")
-                    .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(recipient.displayName)
-                    if !recipient.userIDs.isEmpty {
-                        Text(recipient.fingerprint)
-                            .font(.caption.monospaced())
-                            .foregroundStyle(.secondary)
-                    }
+                Image(systemName: icon).font(.system(size: 18)).frame(width: 22)
+                Text(title).font(.system(size: 15, weight: .medium))
+                Spacer(minLength: 8)
+                if let detail {
+                    Text(detail).font(.body).monospacedDigit().foregroundStyle(.primary.opacity(0.78))
                 }
-                .lineLimit(1)
-                .truncationMode(.middle)
             }
-            .padding(.horizontal, 10)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-            .contentShape(Rectangle())
-            .background(isSelected ? Color.accentColor.opacity(0.10) : .clear)
+            .frame(minHeight: 45).contentShape(Rectangle())
+            .onTapGesture { isOn.wrappedValue.toggle() }
+            .accessibilityHidden(true)
+            Toggle(title, isOn: isOn).labelsHidden().toggleStyle(.switch).controlSize(.small)
+                .accessibilityLabel(title).accessibilityHint(detail ?? "")
         }
-        .buttonStyle(.plain)
-        .help((recipient.userIDs + [recipient.fingerprint]).joined(separator: "\n"))
-        .accessibilityRepresentation {
-            Toggle(recipient.displayName, isOn: selection)
-                .toggleStyle(.checkbox)
-        }
+    }
+
+    private func hint(_ text: String) -> some View {
+        Text(text).font(.callout).foregroundStyle(.primary.opacity(0.78))
+            .fixedSize(horizontal: false, vertical: true).padding(.bottom, 11)
     }
 
     private var outputOptions: some View {
         let jobs = self.jobs
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("输出文件").font(.headline)
-                Spacer()
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 10) {
+                PGPOutputPreview(jobs: jobs)
                 if jobs.count == 1 ? output.outputFile != nil : output.outputDirectory != nil {
                     Button("重置") {
                         if jobs.count == 1 { output.outputFile = nil } else { output.outputDirectory = nil }
                     }
+                    .modifier(ToolGlassButton())
                 }
-                Button("选择输出位置…") { chooseOutput(for: jobs) }
+                Button("更改位置…") { chooseOutput(for: jobs) }
+                    .modifier(ToolGlassButton())
                     .disabled(jobs.isEmpty)
+                    .help("选择输出位置…")
             }
-            if encrypts {
-                Picker("输出格式", selection: $output.format) {
-                    ForEach(PGPOutputFormat.allCases, id: \.self) { Text($0.titleKey) }
-                }
-            }
-            PGPOutputPreview(jobs: jobs, signsOnly: signsOnly)
+            .frame(minHeight: 35)
+            .padding(.vertical, 9)
             if signsOnly {
-                Text("为每个文件生成独立的签名文件。")
-                    .font(.caption).foregroundStyle(.secondary)
+                hint("为每个文件生成独立的签名文件。")
             } else if files.count > 1 {
-                Toggle("单独加密每个文件", isOn: $output.separately)
-                    .toggleStyle(.checkbox)
+                Divider()
+                option("单独加密每个文件", icon: "doc.on.doc", isOn: $output.separately)
                 if !output.separately, (jobs.first?.files.count ?? 0) > 1 {
-                    Text("所选文件将打包成一个 ZIP 后加密。")
-                        .font(.caption).foregroundStyle(.secondary)
+                    hint("所选文件将打包成一个 ZIP 后加密。")
                 }
-            }
-            if encrypts {
-                Toggle("OpenPGP ZIP 压缩", isOn: $compressZIP)
-                    .toggleStyle(.checkbox)
             }
         }
+        .modifier(ToolGlassGroup())
+        .accessibilityElement(children: .contain).accessibilityLabel("输出文件")
     }
 
     private func chooseOutput(for jobs: [PGPEncryptionJob]) {
@@ -412,31 +335,37 @@ struct PGPEncryptionView: View {
                 }
             }
             if !results.isEmpty {
-                GroupBox {
-                    VStack(alignment: .leading, spacing: 12) {
-                        ForEach(results) { result in
-                            if let output = result.output {
-                                Label(output.lastPathComponent, systemImage: "checkmark.circle")
-                                    .help(output.path)
-                            } else if let error = result.error {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Label(result.input.lastPathComponent, systemImage: "exclamationmark.circle")
-                                        .fontWeight(.medium)
-                                    Text(error).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
-                                }
+                VStack(alignment: .leading, spacing: 12) {
+                    ForEach(results) { result in
+                        if let output = result.output {
+                            Label(output.lastPathComponent, systemImage: "checkmark.circle.fill")
+                                .help(output.path)
+                        } else if let error = result.error {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Label(result.input.lastPathComponent, systemImage: "exclamationmark.circle")
+                                    .fontWeight(.medium)
+                                Text(error).font(.callout).foregroundStyle(.primary.opacity(0.8)).textSelection(.enabled)
                             }
                         }
                     }
-                    .padding(12)
-                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
+                .padding(.vertical, 14)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .modifier(ToolGlassGroup())
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var footer: some View {
-        HStack {
-            Spacer()
+        HStack(spacing: 11) {
+            if configuring && encrypts {
+                Toggle("OpenPGP ZIP 压缩", isOn: $compressZIP)
+                    .toggleStyle(.checkbox).controlSize(.regular).font(.body)
+            } else if configuring && !sign {
+                Text("请选择签名或加密方式").font(.callout).foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 4)
             if finished {
                 if !outputs.isEmpty {
                     ShowInFinderButton(urls: outputs)
@@ -447,22 +376,31 @@ struct PGPEncryptionView: View {
                         cancelled = false
                     }
                 }
-                Button("完成", action: close).keyboardShortcut(.defaultAction)
+                Button("完成", action: close)
+                    .keyboardShortcut(.defaultAction)
+                    .modifier(ToolGlassButton(prominent: true))
             } else {
-                Button("取消") {
+                Button {
                     if task != nil { cancel() } else { close() }
+                } label: {
+                    Text("取消").frame(minWidth: 55, minHeight: 24)
                 }
                 .keyboardShortcut(.cancelAction)
                 .disabled(cancelled)
                 if task == nil {
-                    Button(actionKey, action: start)
-                        .keyboardShortcut(.defaultAction)
-                        .buttonStyle(.borderedProminent)
-                        .disabled(!canStart)
+                    Button(action: start) {
+                        Label(actionKey, systemImage: signsOnly ? "signature" : "lock")
+                            .frame(minWidth: 100, minHeight: 24)
+                    }
+                    .keyboardShortcut(.defaultAction)
+                    .modifier(ToolGlassButton(prominent: true))
+                    .disabled(!canStart)
                 }
             }
         }
-        .buttonStyle(.bordered)
+        .modifier(ToolGlassButton())
+        .controlSize(.large)
+        .font(.system(size: 14, weight: .medium))
     }
 
     private func loadKeys() async {
@@ -483,7 +421,8 @@ struct PGPEncryptionView: View {
             selfID = ownKeys.first?.id
             encryptForSelf = selfID != nil
             encryptForOthers = !recipients.isEmpty && !encryptForSelf
-            encryptWithPassword = recipients.isEmpty
+            // The password toggle is usable while the first key listing is in flight.
+            if passwordChoice == nil { passwordChoice = recipients.isEmpty }
             initializedKeyOptions = true
         } else {
             if !signingKeys.contains(where: { $0.id == signerID }) { signerID = nil }

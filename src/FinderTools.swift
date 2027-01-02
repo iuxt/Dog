@@ -80,7 +80,10 @@ enum FileTools {
 
     private static func showArchive(_ shortcut: ArchiveShortcut, requests: [ArchiveRequest]) {
         let model = ArchiveViewModel(requests: requests)
-        ToolWindow.show(shortcut.title, height: shortcut == .compress ? 600 : 340) { close in
+        let custom = shortcut == .compress
+        let title = shortcut.title
+        ToolWindow.show(title.hasSuffix("…") ? String(title.dropLast()) : title, width: custom ? 520 : 590,
+                        height: custom ? 496 : 340) { close in
             ArchiveView(model: model, close: close)
         }
     }
@@ -109,7 +112,7 @@ enum FileTools {
         guard let first = urls.first else { return }
         switch action {
         case .protect:
-            ToolWindow.show("OpenPGP 签名与加密", height: 540) { close in
+            ToolWindow.show(PGPEncryptionView.title, width: 596, height: 540, form: .customTitleBar) { close in
                 PGPEncryptionView(files: urls, close: close)
             }
         case .decrypt:
@@ -119,8 +122,8 @@ enum FileTools {
                 PGPDecryptionView(files: files, close: close)
             }
         case .verify:
-            ToolWindow.show("验证分离签名", height: 360) { _ in
-                PGPVerificationView(signature: first)
+            ToolWindow.show("验证分离签名", height: 360) { close in
+                PGPVerificationView(signature: first, close: close)
             }
         }
     }
@@ -141,6 +144,7 @@ private final class ToolWindow: NSObject, NSWindowDelegate {
     private var windows: [NSWindow] = []
 
     static func show<Content: View>(_ title: String, width: CGFloat = 590, height: CGFloat, document: URL? = nil,
+                                    form: FinderFormWindow = .centeredTitle,
                                     @ViewBuilder content: (@escaping () -> Void) -> Content) {
         if let document, let existing = delegate.windows.first(where: { $0.representedURL == document.standardizedFileURL }) {
             NSApp.activate(ignoringOtherApps: true)
@@ -155,8 +159,9 @@ private final class ToolWindow: NSObject, NSWindowDelegate {
         panel.title = title
         panel.representedURL = document?.standardizedFileURL
         panel.contentMinSize = document == nil ? NSSize(width: 520, height: 290) : NSSize(width: 850, height: 470)
-        panel.contentView = NSHostingView(rootView: content { [weak panel] in panel?.close() })
-        panel.setContentSize(NSSize(width: width, height: height))
+        let root = content { [weak panel] in panel?.close() }
+        let style = document == nil ? form : .document
+        style.install(root, in: panel)
         panel.center()
         delegate.windows.append(panel)
         NSApp.activate(ignoringOtherApps: true)

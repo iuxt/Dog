@@ -58,12 +58,19 @@ func firstSubview<T: NSView>(_ type: T.Type, in view: NSView) -> T? {
     return nil
 }
 
-// SwiftUI exposes buttons as virtual accessibility nodes.
+// SwiftUI exposes controls and labels as virtual accessibility nodes.
 @MainActor
-func settingsButton(_ title: String, in window: NSWindow) -> AnyObject? {
+func settingsButton(_ title: String, in window: NSWindow, role: NSAccessibility.Role = .button) -> AnyObject? {
+    // Some SwiftUI menu titles are attributed strings, even though AppKit declares NSString.
+    func text(_ element: AnyObject, _ key: String) -> String? {
+        guard let node = element as? NSObject, node.responds(to: NSSelectorFromString(key)) else { return nil }
+        let value = node.value(forKey: key)
+        return (value as? NSAttributedString)?.string ?? value as? String
+    }
     func find(_ element: AnyObject) -> AnyObject? {
-        if element.accessibilityRole?() == .button,
-           element.accessibilityTitle?() == title || element.accessibilityLabel?() == title { return element }
+        if element.accessibilityRole?() == role,
+           text(element, "accessibilityTitle") == title || text(element, "accessibilityLabel") == title ||
+           (role == .staticText && text(element, "accessibilityValue") == title) { return element }
         for child in element.accessibilityChildren?() ?? [] {
             if let button = find(child as AnyObject) { return button }
         }
@@ -82,10 +89,230 @@ func waitForUI(file: StaticString = #file, line: UInt = #line, _ condition: () -
 }
 
 @MainActor
-func pressSettingsButton(_ title: String, in window: NSWindow, file: StaticString = #file, line: UInt = #line) {
-    waitForUI(file: file, line: line) { settingsButton(title, in: window)?.isAccessibilityEnabled?() == true }
-    precondition(settingsButton(title, in: window)?.accessibilityPerformPress?() == true,
+func pressSettingsButton(_ title: String, in window: NSWindow, role: NSAccessibility.Role = .button,
+                         file: StaticString = #file, line: UInt = #line) {
+    waitForUI(file: file, line: line) { settingsButton(title, in: window, role: role)?.isAccessibilityEnabled?() == true }
+    precondition(settingsButton(title, in: window, role: role)?.accessibilityPerformPress?() == true,
                  "could not press \(title)", file: file, line: line)
+}
+
+@MainActor
+func checkToolWindow(_ window: NSWindow) {
+    precondition(!window.isOpaque && window.titlebarAppearsTransparent && window.styleMask.contains(.fullSizeContentView))
+    precondition((window.contentView as? NSVisualEffectView)?.blendingMode == .behindWindow)
+}
+
+@MainActor
+func checkPGPResults(in directory: URL) {
+    func fixture(_ name: String) -> URL {
+        let url = directory.appendingPathComponent(name)
+        try! Data("fixture".utf8).write(to: url)
+        return url
+    }
+    func openVerification(_ signature: URL) -> NSWindow {
+        FileTools.pgp(.verify, urls: [signature])
+        let window = NSApp.windows.first { $0.isVisible && $0.title == "验证分离签名" }!
+        checkToolWindow(window)
+        return window
+    }
+
+    let original = fixture("invoice.pdf")
+    let matched = openVerification(fixture("invoice.pdf.sig"))
+    waitForUI { settingsButton("验证签名", in: matched)?.isAccessibilityEnabled?() == true }
+    precondition(settingsButton(original.path, in: matched, role: .staticText) != nil)
+    precondition(settingsButton("请确认原文件与这份签名对应，再点按「验证签名」。", in: matched, role: .staticText) != nil)
+    pressSettingsButton("验证签名", in: matched)
+    waitForUI { settingsButton("签名与密钥匹配", in: matched, role: .staticText) != nil }
+    matched.close()
+    let missing = openVerification(fixture("missing.pdf.sig"))
+    waitForUI { settingsButton("请选择这份签名对应的原文件。", in: missing, role: .staticText) != nil }
+    precondition(settingsButton("验证签名", in: missing)?.isAccessibilityEnabled?() == false)
+    pressSettingsButton("关闭", in: missing)
+    waitForUI { !missing.isVisible }
+
+    let ready = fixture("ready.pgp")
+    let locked = fixture("locked.pgp")
+    let missingKey = fixture("missing-key.pgp")
+    FileTools.pgp(.decrypt, urls: [ready, locked, missingKey])
+    let batch = NSApp.windows.first { $0.isVisible && $0.title == "OpenPGP 解密" }!
+    checkToolWindow(batch)
+    waitForUI { settingsButton("可解密 1/3 项", in: batch, role: .staticText) != nil }
+    precondition(settingsButton("Dog 密钥环中找不到对应的私钥。", in: batch, role: .staticText) != nil)
+    pressSettingsButton("解密", in: batch)
+    // A pending password must not hide the Finder action for an already published file.
+    waitForUI { settingsButton("在访达中显示", in: batch)?.isAccessibilityEnabled?() == true }
+    precondition(FileManager.default.fileExists(atPath: ready.deletingPathExtension().path))
+    precondition(!FileManager.default.fileExists(atPath: locked.deletingPathExtension().path))
+    precondition(settingsButton("解密", in: batch)?.isAccessibilityEnabled?() == false)
+    precondition(settingsButton("已解密 1/3 项", in: batch, role: .staticText) != nil)
+    batch.close()
+}
+
+@MainActor
+func checkArchivePassword(in directory: URL) {
+    let archive = directory.appendingPathComponent("locked.zip")
+    FileTools.browse(archive)
+    let window = NSApp.windows.first { $0.representedURL == archive.standardizedFileURL }!
+    defer { window.close() }
+    waitForUI { firstSubview(ArchiveOutline.self, in: window.contentView!)?.numberOfRows == 2 }
+    let outline = firstSubview(ArchiveOutline.self, in: window.contentView!)!
+    pressSettingsButton("隐藏预览", in: window)
+    waitForUI { !outline.model.showsPreview }
+    outline.selectRowIndexes([0], byExtendingSelection: false)
+    outline.model.openQuickLook()
+    waitForUI { firstSubview(NSSecureTextField.self, in: window.contentView!)?.currentEditor() is NSTextView }
+    let editor = firstSubview(NSSecureTextField.self, in: window.contentView!)!.currentEditor() as! NSTextView
+    editor.insertText("fixture", replacementRange: editor.selectedRange())
+    waitForUI { settingsButton("解锁", in: window)?.isAccessibilityEnabled?() == true }
+
+    // The same Quick Look request moves from the status bar into the preview.
+    let statusFrame = settingsButton("解锁", in: window)!.accessibilityFrame!()
+    pressSettingsButton("显示预览", in: window)
+    waitForUI {
+        guard let button = settingsButton("解锁", in: window) else { return false }
+        return button.accessibilityFrame!() != statusFrame && button.isAccessibilityEnabled?() == true
+    }
+    // A different entry must start with a blank password.
+    outline.selectRowIndexes([1], byExtendingSelection: false)
+    waitForUI { settingsButton("解锁", in: window)?.isAccessibilityEnabled?() == false }
+}
+
+// Keep the first result visible while the next archive waits for a password.
+@MainActor
+func checkExtraction(in directory: URL) {
+    let ready = directory.appendingPathComponent("ready.zip")
+    let locked = directory.appendingPathComponent("locked.zip")
+    let requests = [ready, locked].map { ArchiveRequest(operation: .extract, urls: [$0]) }
+    let model = ArchiveViewModel(requests: requests) { request, password, _, _ in
+        if request.urls.first == locked && password == nil { throw ArchiveError.passwordRequired }
+        return directory
+    }
+    let panel = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 340),
+                         styleMask: [.titled, .closable], backing: .buffered, defer: false)
+    panel.isReleasedWhenClosed = false
+    panel.title = "解压"
+    let view = ArchiveView(model: model, close: { [weak panel] in panel?.close() })
+    FinderFormWindow.centeredTitle.install(view, in: panel)
+    panel.makeKeyAndOrderFront(nil)
+    waitForUI { settingsButton("解压", in: panel)?.isAccessibilityEnabled?() == false }
+    precondition(model.pendingRow?.request.urls == [locked])
+    precondition(settingsButton("在访达中显示", in: panel)?.isAccessibilityEnabled?() == true)
+    precondition(settingsButton("显示密码", in: panel) != nil)
+    model.submitPassword(for: model.pendingRow!.id, password: "fixture")
+    waitForUI { !panel.isVisible && model.shouldCloseAutomatically }
+}
+
+@MainActor
+func checkKeySheets(_ keys: PGPKeyManager, in window: NSWindow) {
+    pressSettingsButton("生成密钥对…", in: window)
+    waitForUI { window.attachedSheet != nil }
+    let generate = window.attachedSheet!
+    waitForUI { settingsButton("生成", in: generate)?.isAccessibilityEnabled?() == false }
+    pressSettingsButton("取消", in: generate)
+    waitForUI { window.attachedSheet == nil }
+
+    setenv("DOG_TEST_PGP_KEYS", "1", 1)
+    defer { unsetenv("DOG_TEST_PGP_KEYS") }
+    keys.refresh()
+    waitForUI { !keys.busy && !keys.rows.isEmpty }
+    let key = keys.rows[0]
+    keys.selection = [key.id]
+    pressSettingsButton("详情…", in: window)
+    waitForUI { window.attachedSheet != nil }
+    let details = window.attachedSheet!
+    waitForUI { settingsButton(key.fingerprint, in: details, role: .staticText) != nil }
+    precondition(settingsButton("复制指纹", in: details)?.isAccessibilityEnabled?() == true)
+    pressSettingsButton("完成", in: details)
+    waitForUI { window.attachedSheet == nil }
+}
+
+@MainActor
+func checkPGPProtection(_ first: URL, _ second: URL) {
+    func open(_ files: [URL]) -> NSWindow {
+        FileTools.pgp(.protect, urls: files)
+        return NSApp.windows.first { $0.isVisible && $0.title == "OpenPGP 签名与加密" }!
+    }
+
+    // Without keys the password option starts on, but an empty password must not enable submission.
+    let empty = open([first])
+    checkToolWindow(empty)
+    waitForUI {
+        let password = settingsButton("使用密码加密", in: empty, role: .checkBox) as? NSObject
+        return (password?.value(forKey: "accessibilityValue") as? NSNumber)?.boolValue == true
+    }
+    precondition(settingsButton("加密", in: empty)?.isAccessibilityEnabled?() == false)
+    precondition(settingsButton("单独加密每个文件", in: empty, role: .checkBox) == nil)
+    pressSettingsButton("取消", in: empty)
+    waitForUI { !empty.isVisible }
+
+    // Only the test bundle's helper reads this flag. It rejects all protect requests.
+    setenv("DOG_TEST_PGP_KEYS", "1", 1)
+    defer { unsetenv("DOG_TEST_PGP_KEYS") }
+    let panel = open([first, second])
+    waitForUI { settingsButton("加密", in: panel)?.isAccessibilityEnabled?() == true }
+    precondition(settingsButton("输出格式", in: panel, role: .menuButton) != nil)
+    precondition(settingsButton("单独加密每个文件", in: panel, role: .checkBox) != nil)
+    pressSettingsButton("为他人加密", in: panel, role: .checkBox)
+    waitForUI { settingsButton("加密", in: panel)?.isAccessibilityEnabled?() == false }
+    pressSettingsButton("全选", in: panel, role: .link)
+    waitForUI { settingsButton("加密", in: panel)?.isAccessibilityEnabled?() == true }
+    pressSettingsButton("签名身份", in: panel, role: .checkBox)
+    waitForUI { settingsButton("签名并加密", in: panel)?.isAccessibilityEnabled?() == true }
+    pressSettingsButton("签名并加密", in: panel)
+    pressSettingsButton("修改选项", in: panel)
+    waitForUI { settingsButton("签名并加密", in: panel)?.isAccessibilityEnabled?() == true }
+    pressSettingsButton("反选", in: panel, role: .link)
+    waitForUI { settingsButton("签名并加密", in: panel)?.isAccessibilityEnabled?() == false }
+    pressSettingsButton("为他人加密", in: panel, role: .checkBox)
+    pressSettingsButton("为自己加密", in: panel, role: .checkBox)
+    waitForUI { settingsButton("签名", in: panel)?.isAccessibilityEnabled?() == true }
+    precondition(settingsButton("输出格式", in: panel, role: .menuButton) == nil)
+    precondition(settingsButton("OpenPGP ZIP 压缩", in: panel, role: .checkBox) == nil)
+    pressSettingsButton("取消", in: panel)
+    waitForUI { !panel.isVisible }
+}
+
+func checkOrderPreview() {
+    let row = SettingsOrderDrag.rowHeight
+    let preview = SettingsOrderDrag(source: 3, count: 5, distance: -2 * row)
+    precondition(preview.destination == 1 && preview.offset(for: 3) == -2 * row)
+    precondition(preview.offset(for: 0) == 0 && preview.offset(for: 1) == row && preview.offset(for: 2) == row)
+    let last = SettingsOrderDrag(source: 1, count: 5, distance: 100 * row)
+    precondition(last.destination == 4 && last.offset(for: last.destination) == -row)
+}
+
+@MainActor
+func checkReordering<Item: Equatable>(_ title: String, in window: NSWindow, from: Int, to: Int,
+                                     read: () throws -> [Item]) {
+    let original = try! read()
+    let distance = CGFloat(from - to) * SettingsOrderDrag.rowHeight
+    // Exercise the actual hit target without sending system-wide mouse events.
+    let grip = settingsButton("调整“\(title)”的顺序", in: window, role: .image)!
+    let frame = grip.accessibilityFrame!()
+    let start = window.convertPoint(fromScreen: NSPoint(x: frame.midX, y: frame.midY))
+    let root = window.contentView!
+    let point = root.superview!.convert(start, from: nil)
+    let handle = root.hitTest(point)!
+    precondition(root.hitTest(NSPoint(x: point.x + 60, y: point.y)) !== handle)
+    func event(_ type: NSEvent.EventType, _ dy: CGFloat) -> NSEvent {
+        NSEvent.mouseEvent(with: type, location: NSPoint(x: start.x, y: start.y + dy), modifierFlags: [],
+                           timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 0,
+                           clickCount: 1, pressure: 1)!
+    }
+    for cancel in [true, false] {
+        handle.mouseDown(with: event(.leftMouseDown, 0))
+        handle.mouseDragged(with: event(.leftMouseDragged, distance))
+        precondition((try! read()) == original)
+        if cancel {
+            handle.keyDown(with: NSEvent.keyEvent(with: .keyDown, location: start, modifierFlags: [],
+                           timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: "\u{1b}",
+                           charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53)!)
+        }
+        handle.mouseUp(with: event(.leftMouseUp, distance))
+        var expected = original
+        if !cancel { expected.insert(expected.remove(at: from), at: to) }
+        precondition((try! read()) == expected)
+    }
 }
 
 let defaults = UserDefaults.standard
@@ -165,6 +392,54 @@ MainActor.assumeIsolated {
     precondition(settings.loginEnabled && login.registrations == 1)
     precondition(settings.statusItem?.isVisible == true)
     precondition(SettingsArtwork.lake != nil && SettingsArtwork.menuIcon != nil)
+    // Toggle the extension in System Settings while Dog stays in the background.
+    let light = NSAppearance(named: .aqua)!
+    let dark = NSAppearance(named: .darkAqua)!
+    precondition(!FinderMenuHighlight.shouldObserveMenu(for: settings.finder, appearance: light) { false })
+    precondition(FinderMenuHighlight.shouldObserveMenu(for: settings.finder, appearance: light) { true })
+    precondition(!FinderMenuHighlight.shouldObserveMenu(for: settings.finder, appearance: dark) { true })
+    // Both root and submenu rows use the same 16 pt image column.
+    let row = CGRect(x: 243, y: 567, width: 231, height: 24)
+    precondition(FinderMenuHighlight.iconFrame(in: row, screenHeight: 982, rightToLeft: false)
+        == CGRect(x: 258, y: 395, width: 16, height: 16))
+    let otherDisplay = CGRect(x: -500, y: -220, width: 152, height: 24)
+    precondition(FinderMenuHighlight.iconFrame(in: otherDisplay, screenHeight: 982, rightToLeft: true)
+        == CGRect(x: -379, y: 1182, width: 16, height: 16))
+    precondition(FinderMenuHighlight.iconFrame(in: .zero, screenHeight: 982, rightToLeft: false) == nil)
+    // Finder can display the archived pixels directly, without tinting template images.
+    var icons = Set<Data>()
+    for icon in FinderIcon.allCases {
+        guard let image = icon.image else { fatalError("Missing Finder icon: \(icon)") }
+        precondition(image.isTemplate && image.size == NSSize(width: 16, height: 16))
+        precondition(icons.insert(image.tiffRepresentation!).inserted, "Duplicate Finder icon: \(icon)")
+        func archivedBitmap(_ source: NSImage) -> NSBitmapImageRep {
+            let data = try! NSKeyedArchiver.archivedData(withRootObject: source, requiringSecureCoding: true)
+            let decoded = try! NSKeyedUnarchiver.unarchivedObject(ofClass: NSImage.self, from: data)!
+            precondition(!decoded.isTemplate && decoded.size == image.size)
+            return NSBitmapImageRep(data: decoded.tiffRepresentation!)!
+        }
+        let white = archivedBitmap(icon.highlightedImage!)
+        for name in [NSAppearance.Name.aqua, .darkAqua, .vibrantLight, .vibrantDark] {
+            let appearance = NSAppearance(named: name)!
+            let bitmap = archivedBitmap(icon.menuImage(for: appearance)!)
+            precondition(bitmap.pixelsHigh == white.pixelsHigh && bitmap.pixelsWide == white.pixelsWide)
+            let dark = name == .darkAqua || name == .vibrantDark
+            var hasInk = false
+            for y in 0..<bitmap.pixelsHigh {
+                for x in 0..<bitmap.pixelsWide {
+                    let color = bitmap.colorAt(x: x, y: y)!.usingColorSpace(.genericGray)!
+                    let selected = white.colorAt(x: x, y: y)!.usingColorSpace(.genericGray)!
+                    precondition((color.alphaComponent > 0) == (selected.alphaComponent > 0))
+                    guard color.alphaComponent > 0.5 else { continue }
+                    precondition(selected.whiteComponent > 0.98, "Nonwhite highlight for \(icon)")
+                    precondition(dark ? color.whiteComponent > 0.8 : color.whiteComponent < 0.2,
+                                 "Wrong contrast for \(icon) in \(name)")
+                    hasInk = true
+                }
+            }
+            precondition(hasInk && bitmap.colorAt(x: 0, y: 0)!.alphaComponent == 0)
+        }
+    }
     let menu = settings.statusItem!.menu!
     for title in ["打开压缩包…", "压缩文件或文件夹…", "自动解压…", "OpenPGP 签名或加密…", "OpenPGP 解密…", "验证分离签名…"] {
         precondition(menu.item(withTitle: title)?.target === settings)
@@ -203,8 +478,14 @@ MainActor.assumeIsolated {
     let decryptors = app.windows.filter { $0.title == "OpenPGP 解密" }
     precondition(browsers.count == 1 && decryptors.count == 1)
     let browser = browsers[0]
+    checkToolWindow(browser)
+    browser.setContentSize(browser.contentMinSize)
     waitForUI { firstSubview(ArchiveOutline.self, in: browser.contentView!)?.model.entries.count == 3 }
     let outline = firstSubview(ArchiveOutline.self, in: browser.contentView!)!
+    outline.model.search = "hello"
+    waitForUI { outline.numberOfRows == 1 }
+    pressSettingsButton("清空搜索", in: browser)
+    waitForUI { outline.model.search.isEmpty }
     outline.model.search = "hello"
     waitForUI { outline.numberOfRows == 1 }
     outline.selectRowIndexes([0], byExtendingSelection: false)
@@ -214,6 +495,64 @@ MainActor.assumeIsolated {
     decryptors[0].close()
     waitForUI { !FileManager.default.fileExists(atPath: preview.path) }
     precondition(FileManager.default.fileExists(atPath: archive.path))
+    checkArchivePassword(in: archive.deletingLastPathComponent())
+    checkPGPProtection(encrypted, archive)
+    checkPGPResults(in: temp)
+    checkExtraction(in: temp)
+    for shortcut in [ArchiveShortcut.encryptedZip, .encryptedSevenZip] {
+        FileTools.archive(shortcut, urls: [encrypted])
+        let panel = app.windows.first { $0.isVisible && $0.title == shortcut.title.dropLast() }!
+        checkToolWindow(panel)
+        waitForUI { settingsButton("压缩", in: panel)?.isAccessibilityEnabled?() == false }
+        pressSettingsButton("显示密码", in: panel)
+        pressSettingsButton("隐藏密码", in: panel)
+        pressSettingsButton("取消", in: panel)
+        waitForUI { !panel.isVisible }
+    }
+
+    // Exercise the custom window without starting an archive or deleting anything.
+    defaults.set("7Z", forKey: "archiveCompressionFormat")
+    FileTools.archive(.compress, urls: [encrypted, temp.appendingPathComponent("missing")])
+    let compression = app.windows.first { $0.title == "自定义压缩" }!
+    checkToolWindow(compression)
+    let openingHeight = compression.frame.height
+    waitForUI { settingsButton("压缩", in: compression)?.isAccessibilityEnabled?() == true }
+    precondition(settingsButton("压缩格式", in: compression, role: .menuButton) != nil)
+    precondition(settingsButton("分别压缩每个项目", in: compression, role: .checkBox) != nil)
+    precondition(settingsButton("固实压缩", in: compression, role: .checkBox) != nil)
+    // A scroll before the window grows briefly shifts the entire form, then snaps back to the top.
+    let scroll = firstSubview(NSScrollView.self, in: compression.contentView!)!
+    let clip = scroll.contentView
+    waitForUI {
+        scroll.documentView!.frame.height <= clip.bounds.height + 1
+            || compression.frame.height >= compression.screen!.visibleFrame.height - 1
+    }
+    precondition(compression.frame.height == openingHeight, "Compression window resized after appearing")
+    clip.postsBoundsChangedNotifications = true
+    let observer = NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification,
+                                                         object: clip, queue: nil) { _ in
+        MainActor.assumeIsolated {
+            if let screen = compression.screen, compression.frame.height < screen.visibleFrame.height - 1 {
+                precondition(clip.bounds.minY == 0, "Compression form scrolled before the window finished expanding")
+            }
+        }
+    }
+    precondition(settingsButton("密码保护", in: compression, role: .checkBox)?.accessibilityPerformPress?() == true)
+    waitForUI { settingsButton("加密文件名", in: compression, role: .checkBox) != nil }
+    precondition(settingsButton("压缩", in: compression)?.isAccessibilityEnabled?() == false)
+    precondition(settingsButton("密码保护", in: compression, role: .checkBox)?.accessibilityPerformPress?() == true)
+    waitForUI { settingsButton("压缩", in: compression)?.isAccessibilityEnabled?() == true }
+    precondition(settingsButton("压缩并校验成功后删除源文件", in: compression, role: .checkBox)?.accessibilityPerformPress?() == true)
+    waitForUI { settingsButton("压缩后校验", in: compression, role: .checkBox)?.isAccessibilityEnabled?() == false }
+    // The missing file fails preflight and adds an error above the options.
+    let heightBeforeError = scroll.documentView!.frame.height
+    pressSettingsButton("压缩", in: compression)
+    waitForUI { scroll.documentView!.frame.height > heightBeforeError }
+    NotificationCenter.default.removeObserver(observer)
+    pressSettingsButton("取消", in: compression)
+    waitForUI { !compression.isVisible }
+    defaults.removeObject(forKey: "archiveCompressionFormat")
+
     settings.setLoginEnabled(false)
     precondition(!settings.loginEnabled && login.status == .notRegistered)
     login.fail = true
@@ -329,6 +668,8 @@ MainActor.assumeIsolated {
     waitForUI { window.attachedSheet == nil && settings.page == .finder && settings.finderTab == .templates }
     let savedRules = ArchiveCompressionSettings.load(from: defaults).exclusionPatterns
     precondition(savedRules == [".DS_Store", "__MACOSX", "*.dog-test", "draft/*.txt"])
+    renderSettings()
+    checkReordering("Markdown", in: window, from: 1, to: 4) { try location.load().templates }
 
     settings.page = .archive
     let cancelling = enterRule("*.discard")
@@ -343,6 +684,8 @@ MainActor.assumeIsolated {
     settings.page = .archive
     settings.archiveTab = .shortcuts
     renderSettings()
+    checkReordering(ArchiveShortcut.sevenZip.title, in: window, from: 2, to: 0) { try location.load().archiveMenu.order }
+    precondition((try! location.load().archiveMenu.disabled) == ArchiveMenu().disabled)
     precondition(settings.archiveAssociations.associated == nil)
     settings.archiveTab = .associations
     waitForUI { settings.archiveAssociations.associated != nil }
@@ -369,6 +712,7 @@ MainActor.assumeIsolated {
     pressSettingsButton("刷新密钥", in: window)
     waitForUI { !keys.busy && keys.problem == nil }
     precondition(keys.loadError == nil)
+    checkKeySheets(keys, in: window)
     settings.pgpTab = .associations
     waitForUI { settings.pgpAssociations.associated != nil }
     settings.pgpTab = .encryption
@@ -379,6 +723,8 @@ MainActor.assumeIsolated {
     settings.showFinder(.menu)
     renderSettings()
     precondition(settings.page == .finder && settings.finderTab == .menu)
+    checkOrderPreview()
+    checkReordering("复制路径", in: window, from: 3, to: 1) { try location.load().order }
     settings.page = .archive
     renderSettings()
     precondition(settings.archiveTab == .associations)

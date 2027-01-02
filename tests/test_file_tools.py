@@ -32,7 +32,8 @@ class FileToolTests(unittest.TestCase):
                 file_tools.embed(contents, [platform.machine()], "13.0", "-")
             subprocess.run(["swiftc", "-parse-as-library", "-warnings-as-errors",
                             "-target", platform.machine() + "-apple-macosx13.0",
-                            ROOT / "src/FileToolTasks.swift", ROOT / "src/FinderMenu.swift", ROOT / "src/FinderIPC.swift",
+                            ROOT / "src/FileToolTasks.swift", ROOT / "src/FinderFormWindow.swift",
+                            ROOT / "src/FinderMenu.swift", ROOT / "src/FinderIPC.swift",
                             *sorted(p for p in (ROOT / "src/Archive").rglob("*.swift") if p.stem != "ArchiveView"),
                             *sorted(p for p in (ROOT / "src/PGP").glob("*.swift")
                                     if not p.stem.endswith(("Window", "Settings"))),

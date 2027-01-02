@@ -15,6 +15,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import sparkle
+from build import copy_finder_icons
 
 
 class SettingsTests(unittest.TestCase):
@@ -27,19 +28,44 @@ class SettingsTests(unittest.TestCase):
             binary = contents / "MacOS/Dog"
             resources = contents / "Resources"
             binary.parent.mkdir(parents=True)
-            resources.mkdir()
-            # Simulate a failed import followed by a successful key listing without
-            # letting any of the test windows access a real keyring.
+            copy_finder_icons(resources)
+            # Only the UI fixtures can be "decrypted". Never access a real keyring.
             pgp = contents / "Helpers/dog-pgp"
             pgp.parent.mkdir()
             pgp.write_text("""#!/usr/bin/env python3
-import json, sys
-operation = json.load(sys.stdin)["operation"]
-json.dump({"keys": []} if operation == "list" else {"error": "Invalid test input"}, sys.stdout)
+import json, os, sys
+request = json.load(sys.stdin)
+operation = request["operation"]
+keys = []
+if os.environ.get("DOG_TEST_PGP_KEYS"):
+    keys = [dict(fingerprint=letter * 40, keyID=letter * 16, subkeyIDs=[], validity="valid",
+                 canEncrypt=True, canSign=own, hasSecret=own, hasEncryptionSecret=own,
+                 identities=[dict(value=name, usable=True)])
+            for letter, name, own in [("A", "Alice <a@example.org>", True), ("B", "Bob <b@example.org>", False)]]
+name = os.path.basename(request.get("input", ""))
+if operation == "list":
+    response = {"keys": keys}
+elif operation == "verify" and name == "invoice.pdf" and request["signature"] == request["input"] + ".sig":
+    signature = dict(keyID="A" * 16, status="valid", fingerprint="A" * 40)
+    response = {"report": dict(recipientIDs=[], signatures=[signature], symmetric=False, needsPassphrase=False,
+                               missingSecretKey=False, integrityFailed=False, invalidData=False,
+                               hasEncryptedData=False, hasPlaintext=False, diagnostics="")}
+elif operation in ("inspect", "decrypt") and name in ("ready.pgp", "locked.pgp", "missing-key.pgp"):
+    success = operation == "decrypt" and name == "ready.pgp"
+    if success:
+        with open(request["output"], "w") as output:
+            output.write("fixture")
+    response = {"report": dict(recipientIDs=[], signatures=[], symmetric=name != "missing-key.pgp",
+                               needsPassphrase=name == "locked.pgp", missingSecretKey=name == "missing-key.pgp",
+                               integrityFailed=False, invalidData=False, hasEncryptedData=True,
+                               hasPlaintext=success, diagnostics="")}
+else:
+    response = {"error": "Invalid test input"}
+json.dump(response, sys.stdout)
 """)
             pgp.chmod(0o755)
             subprocess.run(["codesign", "--force", "--sign", "-", pgp], check=True)
-            for name in ("AppIcon.icns", "Lake.svg", "DogMenuTemplate.svg"):
+            for name in ("AppIcon.icns", "Lake.svg"):
                 shutil.copy(ROOT / "Resources" / name, resources)
             shutil.copy(ROOT / "THIRD_PARTY_NOTICES.md", resources)
             info = plistlib.loads((ROOT / "Info.plist").read_bytes())
@@ -49,6 +75,10 @@ json.dump({"keys": []} if operation == "list" else {"error": "Invalid test input
             with zipfile.ZipFile(root / "Test.ZIP", "w") as fixture:
                 fixture.writestr("folder/hello.txt", "Dog archive preview")
                 fixture.writestr("world.txt", "Second file")
+            for name in ("first.txt", "second.txt"):
+                (root / name).write_text("Encrypted preview fixture")
+            subprocess.run(["/usr/bin/zip", "-q", "-P", "fixture", "locked.zip", "first.txt", "second.txt"],
+                           cwd=root, check=True)
             sparkle.unpack(root / "sdk")
             frameworks = contents / "Frameworks"
             frameworks.mkdir()

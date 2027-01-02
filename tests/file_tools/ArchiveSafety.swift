@@ -9,8 +9,7 @@ func archiveSafetyTests(_ root: URL) async throws {
     try data.write(to: source)
     try await checkArchiveExclusions(in: directory, data: data)
     try await checkExtractedLinks(in: directory, target: source, data: data)
-    precondition(!ArchiveFormState().deletesSourcesAfterSuccess && ArchiveFormState().zipUsesAES256)
-    precondition(ArchiveFormState.volumeSizePresets.allSatisfy { ArchiveFormState.parseVolumeSize($0) != nil })
+    checkCompressionOptions()
     for aes in [true, false] {
         let request = ArchiveRequest(operation: .encryptedZip, urls: [source], verifyAfterCompression: true,
                                      zipUsesAES256: aes)
@@ -124,6 +123,49 @@ func archiveSafetyTests(_ root: URL) async throws {
     try await checkArchiveBatch(selected)
     let files = try fm.contentsOfDirectory(atPath: directory.path)
     precondition(!files.contains { $0.hasPrefix(".dog-archive-") })
+}
+
+private func checkCompressionOptions() {
+    var form = ArchiveFormState()
+    form.format = .zip
+    precondition(form.canCompress && !form.deletesSourcesAfterSuccess && !form.passwordProtection && form.zipUsesAES256)
+    precondition(ArchiveFormState.volumeSizePresets.allSatisfy { ArchiveFormState.parseVolumeSize($0) != nil })
+    form.passwordProtection = true
+    precondition(!form.canCompress)
+    form.password = "temporary"
+    form.confirmation = "mismatch"
+    precondition(!form.canCompress && form.passwordError != nil)
+    form.confirmation = form.password
+    precondition(form.canCompress)
+    form.zipUsesAES256 = false
+    form.format = .tarGzip
+    precondition(form.zipUsesAES256 && !form.canCompress && form.passwordProtection)
+    form.format = .sevenZip
+    precondition(form.canCompress && form.password == "temporary")
+    form.encryptFileNames = false
+    form.passwordProtection = false
+    precondition(form.password.isEmpty && form.confirmation.isEmpty && form.encryptFileNames)
+
+    form.volumeSizeText = "invalid"
+    precondition(!form.canCompress)
+    form.windowsSelfExtracting = true
+    precondition(form.volumeSize == nil && form.canCompress)
+    form.format = .zip
+    precondition(!form.windowsSelfExtracting && !form.canCompress)
+    form.volumeSizeText = "1.5 GiB"
+    precondition(form.volumeSize == 1_610_612_736 && form.canCompress)
+    form.level = .store
+    form.format = .dmg
+    form.diskImageFormat = .zlib
+    precondition(form.volumeSize == nil && form.level == .normal)
+    form.level = .fast
+    form.volumeName = "invalid/name"
+    precondition(!form.canCompress)
+    form.volumeName = ""
+    form.format = .zip
+    precondition(form.level == .store && form.canCompress)
+    form.format = .dmg
+    precondition(form.level == .fast && form.canCompress)
 }
 
 private func checkArchiveExclusions(in directory: URL, data: Data) async throws {

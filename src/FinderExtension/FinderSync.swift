@@ -68,8 +68,10 @@ final class DogFinder: FIFinderSync, @unchecked Sendable {
               let context = target(selection: selection) else { return root }
 
         let config = try? FinderLocation.current.load()
+        let appearance = root.effectiveAppearance
         @discardableResult
-        func add(_ menu: NSMenu, _ title: String, _ symbol: String?, _ command: Command? = nil) -> NSMenuItem {
+        func add(_ menu: NSMenu, _ label: (String, FinderIcon?), _ command: Command? = nil) -> NSMenuItem {
+            let (title, icon) = label
             let item = menu.addItem(withTitle: title, action: command == nil ? nil : #selector(run(_:)), keyEquivalent: "")
             if let command {
                 item.target = self
@@ -78,62 +80,55 @@ final class DogFinder: FIFinderSync, @unchecked Sendable {
                 item.submenu = NSMenu(title: title)
                 item.submenu?.autoenablesItems = false
             }
-            if config?.icons != false, let symbol {
-                item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
-            }
+            if config?.icons != false { item.image = icon?.menuImage(for: appearance) }
             return item
         }
 
         guard let config, !NSRunningApplication.runningApplications(withBundleIdentifier: "iuxt.dog").isEmpty
         else {
-            add(root, "打开 Dog…", "pawprint", .launch)
+            add(root, ("打开 Dog…", .dog), .launch)
             return root
         }
         let actions = config.actions(for: context)
         guard !actions.isEmpty else { return root }
-        let menu = config.grouped ? add(root, "Dog", "pawprint.fill").submenu! : root
+        let menu = config.grouped ? add(root, FinderConfiguration.group).submenu! : root
+        let kind: FinderConfiguration.Context = !selection ? .background : (context.singleFolder ? .folder : .file)
         for action in actions {
-            let (title, icon) = action.label
+            let label = (config.menuTitle(for: action, in: kind), action.label.icon)
             switch action {
             case .newFile:
-                let sub = add(menu, title, icon).submenu!
+                let sub = add(menu, label).submenu!
                 for template in config.templates {
-                    let ext = (template.filename as NSString).pathExtension
-                    let name = template.title + (ext.isEmpty ? "" : "  (.\(ext))")
-                    add(sub, name, "doc", .execute(.create(template.id)))
+                    add(sub, (template.menuTitle, .template), .execute(.create(template.id)))
                 }
                 if !sub.items.isEmpty { sub.addItem(.separator()) }
-                add(sub, "管理模板…", "gearshape", .execute(.manage))
+                add(sub, FinderConfiguration.manage, .execute(.manage))
             case .terminal:
-                let text = context.singleFolder ? "在\(config.terminal.name)中打开" : "在\(config.terminal.name)中打开所在目录"
-                add(menu, text, icon, .execute(.terminal))
+                add(menu, label, .execute(.terminal))
             case .editor:
-                add(menu, "用 \(config.editor.name) 打开", icon, .execute(.editor))
+                add(menu, label, .execute(.editor))
             case .path, .name, .stem:
-                let text = action == .path && !selection ? "复制当前目录路径" :
-                    (action == .name && context.singleFolder ? "复制文件夹名称" : title)
-                add(menu, text, icon, .copy(action))
+                add(menu, label, .copy(action))
             case .checksum:
-                let sub = add(menu, title, icon).submenu!
+                let sub = add(menu, label).submenu!
                 for digest in FinderDigest.allCases {
-                    add(sub, digest.rawValue, nil, .execute(.digest(digest)))
+                    add(sub, (digest.rawValue, nil), .execute(.digest(digest)))
                 }
             case .compress, .extract:
                 let options = config.archiveMenu
-                let destination = options.grouped ? add(menu, title, icon).submenu! : menu
+                let destination = options.grouped ? add(menu, label).submenu! : menu
                 for shortcut in options.shortcuts(for: action) {
-                    let symbol = shortcut.icon ?? (options.grouped ? nil : icon)
-                    add(destination, shortcut.title, symbol, .execute(.archive(shortcut)))
+                    add(destination, (shortcut.title, shortcut.icon(grouped: options.grouped)), .execute(.archive(shortcut)))
                 }
             case .pgp:
-                let sub = add(menu, title, icon).submenu!
+                let sub = add(menu, label).submenu!
                 for operation in PGPAction.allCases where operation.supports(context.urls) {
-                    add(sub, operation.title, nil, .execute(.pgp(operation)))
+                    add(sub, (operation.title, operation.icon), .execute(.pgp(operation)))
                 }
             case .visibility:
-                let sub = add(menu, title, icon).submenu!
-                add(sub, "隐藏所选项目", "eye.slash", .execute(.hidden(true)))
-                add(sub, "取消隐藏", "eye", .execute(.hidden(false)))
+                let sub = add(menu, label).submenu!
+                add(sub, FinderConfiguration.hide, .execute(.hidden(true)))
+                add(sub, FinderConfiguration.reveal, .execute(.hidden(false)))
             }
         }
         return root

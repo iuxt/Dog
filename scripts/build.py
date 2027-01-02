@@ -40,11 +40,20 @@ def compile_swift(binary, architectures, minimum, args):
                 raise ValueError("Dog 缺少所需架构")
 
 
+def copy_finder_icons(resources):
+    # The sandboxed Finder extension needs its own copy of the menu artwork.
+    resources.mkdir()
+    shutil.copy(ROOT / "Resources/DogMenuTemplate.svg", resources)
+    shutil.copytree(ROOT / "Resources/FinderIcons", resources / "FinderIcons",
+                    ignore=shutil.ignore_patterns(".*"))
+
+
 def build_finder(contents, metadata, architectures, identity):
     source = ROOT / "src/FinderExtension"
     plugin = contents / "PlugIns/DogFinder.appex"
     binary = plugin / "Contents/MacOS/DogFinder"
     binary.parent.mkdir(parents=True)
+    copy_finder_icons(plugin / "Contents/Resources")
     info = {key: metadata[key] for key in (
         "CFBundleVersion", "CFBundleShortVersionString", "LSMinimumSystemVersion")}
     info.update({
@@ -65,7 +74,8 @@ def build_finder(contents, metadata, architectures, identity):
     (plugin / "Contents/Info.plist").write_bytes(plistlib.dumps(info))
     compile_swift(binary, architectures, info["LSMinimumSystemVersion"], [
         "-application-extension", "-DFINDER_EXTENSION", "-Xlinker", "-e", "-Xlinker", "_NSExtensionMain",
-        ROOT / "src/FinderMenu.swift", ROOT / "src/FinderIPC.swift", source / "FinderSync.swift",
+        ROOT / "src/FinderMenu.swift", ROOT / "src/FinderIcons.swift",
+        ROOT / "src/FinderIPC.swift", source / "FinderSync.swift",
     ])
     signing.sign(plugin, identity, info["CFBundleIdentifier"], source / "Finder.entitlements")
 
@@ -76,11 +86,9 @@ def build_app(app, info, architectures, identity):
     binary = contents / "MacOS/Dog"
     app.mkdir()
     binary.parent.mkdir(parents=True)
-    resources.mkdir()
+    copy_finder_icons(resources)
     shutil.copyfile(info, contents / "Info.plist")
-    for source in ("Resources/DogMenuTemplate.svg", "Resources/Lake.svg",
-                   "Karabiner-Elements.json",
-                   "sync_rules.py", "THIRD_PARTY_NOTICES.md"):
+    for source in ("Resources/Lake.svg", "Karabiner-Elements.json", "sync_rules.py", "THIRD_PARTY_NOTICES.md"):
         shutil.copy(ROOT / source, resources)
     metadata = plistlib.loads(info.read_bytes())
     minimum = metadata["LSMinimumSystemVersion"]

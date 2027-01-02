@@ -77,79 +77,37 @@ struct FinderDisplaySettings: View {
     }
 }
 
-struct SettingsOrderRow<Item: Identifiable, Content: View>: View {
-    let items: [Item]
-    let item: Item
-    let onMove: ([Item]) -> Void
-    @ViewBuilder let content: () -> Content
-
-    private func dragID(_ value: Item) -> String { "dog.order.\(Item.self).\(value.id)" }
-
-    var body: some View {
-        if let index = items.firstIndex(where: { $0.id == item.id }) {
-            HStack(spacing: 8) {
-                HStack(spacing: 5) { arrows(index) }
-                    .buttonStyle(.plain).labelStyle(.iconOnly).font(.caption)
-                    .foregroundStyle(.secondary)
-                    .draggable(dragID(item)).help("点按箭头或拖动以排序")
-                content()
-            }
-            .contentShape(Rectangle())
-            .dropDestination(for: String.self) { values, _ in
-                guard let from = items.firstIndex(where: { dragID($0) == values.first }) else { return false }
-                move(from, index)
-                return true
-            }
-            .contextMenu { arrows(index) }
-        }
-    }
-
-    @ViewBuilder private func arrows(_ index: Int) -> some View {
-        Button { move(index, index - 1) } label: { Label("上移", systemImage: "chevron.up") }
-            .disabled(index == 0)
-        Button { move(index, index + 1) } label: { Label("下移", systemImage: "chevron.down") }
-            .disabled(index + 1 == items.count)
-    }
-
-    private func move(_ from: Int, _ to: Int) {
-        guard from != to, items.indices.contains(to) else { return }
-        var reordered = items
-        let moving = reordered.remove(at: from)
-        reordered.insert(moving, at: to)
-        onMove(reordered)
-    }
-}
-
 struct FinderMenuSettings: View {
     @ObservedObject var service: FinderService
     let manageTemplates: () -> Void
 
     var body: some View {
         Section {
-            ForEach(service.config.order) { action in
-                SettingsOrderRow(items: service.config.order, item: action, onMove: { order in
-                    service.change { $0.order = order }
-                }) {
-                    Image(systemName: action.label.icon).frame(width: 18).foregroundStyle(.secondary)
-                    Text(action.label.title)
-                    Spacer()
-                    switch action {
-                    case .newFile:
-                        Button("管理模板", action: manageTemplates)
-                    case .terminal:
-                        AppChoice(service: service, selection: service.binding(\.terminal), options: FinderApp.terminals)
-                    case .editor:
-                        AppChoice(service: service, selection: service.binding(\.editor), options: FinderApp.editors)
-                    default: EmptyView()
-                    }
-                    FinderActionToggle(service: service, action: action).labelsHidden()
+            SettingsOrderList(items: service.config.order, title: \.label.title, onMove: { order in
+                service.change { $0.order = order }
+            }) { action in
+                if let image = action.label.icon.image {
+                    Image(nsImage: image).renderingMode(.template).frame(width: 18)
+                        .foregroundStyle(.secondary).accessibilityHidden(true)
                 }
+                Text(action.label.title)
+                Spacer()
+                switch action {
+                case .newFile:
+                    Button("管理模板", action: manageTemplates)
+                case .terminal:
+                    AppChoice(service: service, selection: service.binding(\.terminal), options: FinderApp.terminals)
+                case .editor:
+                    AppChoice(service: service, selection: service.binding(\.editor), options: FinderApp.editors)
+                default: EmptyView()
+                }
+                FinderActionToggle(service: service, action: action).labelsHidden()
             }
         } header: {
             Text("菜单项目与顺序")
         } footer: {
             Text(service.configurationLoaded
-                 ? "点按或拖动左侧箭头调整顺序。访达只显示适用于当前选择的操作。按 ⇧⌘. 可在访达中显示隐藏项目。"
+                 ? "拖动左侧的三横线调整顺序。访达只显示适用于当前选择的操作。按 ⇧⌘. 可在访达中显示隐藏项目。"
                  : "请先在「扩展与显示」中重新载入菜单配置。")
         }
         .disabled(!service.configurationLoaded)
@@ -198,13 +156,12 @@ struct FinderTemplateSettings: View {
         Section {
             if service.config.templates.isEmpty {
                 Text("暂无文件模板").foregroundStyle(.secondary)
-            }
-            ForEach(service.config.templates) { template in
-                SettingsOrderRow(items: service.config.templates, item: template, onMove: { templates in
+            } else {
+                SettingsOrderList(items: service.config.templates, title: \.title, onMove: { templates in
                     service.change { $0.templates = templates }
-                }) {
+                }) { template in
                     Image(systemName: template.imported ? "doc.fill" : "doc.text")
-                        .foregroundStyle(.secondary)
+                        .frame(width: 18).foregroundStyle(.secondary).accessibilityHidden(true)
                     Text(template.title).lineLimit(1).help(template.title)
                     Spacer()
                     Text(template.filename).foregroundStyle(.secondary).lineLimit(1).help(template.filename)
@@ -225,7 +182,7 @@ struct FinderTemplateSettings: View {
             Text("新建文件模板")
         } footer: {
             Text(service.configurationLoaded
-                 ? "点按或拖动左侧箭头调整「新建文件」菜单的顺序。导入时会单独保存文件副本。"
+                 ? "拖动左侧的三横线调整「新建文件」菜单的顺序。导入时会单独保存文件副本。"
                  : "请先在「扩展与显示」中重新载入菜单配置。")
         }
         .disabled(!service.configurationLoaded)

@@ -95,15 +95,15 @@ class MacOSTests(unittest.TestCase):
         subprocess.run(["swiftc", "-O", "-whole-module-optimization", "-warnings-as-errors",
                         *sorted((ROOT / "src").glob("*.swift")), "-o", cls.program], check=True)
 
-        def compile_helpers(module, test_source):
+        def compile_helpers(module, test_source, *dependencies):
             main = cls.directory / "main.swift"
             main.write_text("import AppKit\n" + (ROOT / "tests" / test_source).read_text())
             executable = cls.directory / Path(test_source).stem
             subprocess.run(["swiftc", "-warnings-as-errors", ROOT / "src/BackgroundProcess.swift",
-                            ROOT / "src" / module, main, "-o", executable], check=True)
+                            ROOT / "src" / module, *dependencies, main, "-o", executable], check=True)
             return executable
 
-        cls.harness = compile_helpers("move-window-display.swift", "helpers.swift")
+        cls.harness = compile_helpers("move-window-display.swift", "helpers.swift", ROOT / "src/FinderFormWindow.swift")
         cls.brightness_harness = compile_helpers("display-brightness.swift", "brightness-helpers.swift")
         cls.receiver = cls.directory / "receiver"
         subprocess.run(["swiftc", "-warnings-as-errors", ROOT / "src/CommandSocket.swift",
@@ -287,8 +287,8 @@ class MacOSTests(unittest.TestCase):
             subprocess.run(["swiftc", "-warnings-as-errors", "-application-extension",
                             "-DFINDER_EXTENSION", "-module-name", "DogFinder",
                             "-Xlinker", "-e", "-Xlinker", "_NSExtensionMain",
-                            ROOT / "src/FinderMenu.swift", ROOT / "src/FinderIPC.swift",
-                            ROOT / "src/FinderExtension/FinderSync.swift",
+                            ROOT / "src/FinderMenu.swift", ROOT / "src/FinderIcons.swift",
+                            ROOT / "src/FinderIPC.swift", ROOT / "src/FinderExtension/FinderSync.swift",
                             "-o", target.parent / "DogFinder"], check=True)
 
     def test_finder_sandbox(self):
@@ -491,7 +491,8 @@ class MacOSTests(unittest.TestCase):
                 self.assertTrue(executable.read_text().endswith(f"# {fingerprint}\n"))
                 info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
                 self.assertEqual(info["CFBundleIdentifier"], "iuxt.dog")
-                extension = plistlib.loads((app / "Contents/PlugIns/DogFinder.appex/Contents/Info.plist").read_bytes())
+                plugin = app / "Contents/PlugIns/DogFinder.appex/Contents"
+                extension = plistlib.loads((plugin / "Info.plist").read_bytes())
                 self.assertEqual(extension["CFBundleIdentifier"], "iuxt.dog.finder")
                 self.assertEqual(extension["DogHostRequirement"],
                                  f'identifier "iuxt.dog" and anchor apple generic and certificate leaf = H"{fingerprint}"')
@@ -502,9 +503,13 @@ class MacOSTests(unittest.TestCase):
                 self.assertEqual(info["CFBundleDisplayName"], "Dog")
                 self.assertEqual(info["CFBundleIconFile"], "AppIcon")
                 resources = app / "Contents/Resources"
-                for asset in ("DogMenuTemplate.svg", "Lake.svg"):
-                    self.assertEqual((resources / asset).read_bytes(),
-                                     (repo / "Resources" / asset).read_bytes())
+                artwork = repo / "Resources"
+                self.assertEqual((resources / "Lake.svg").read_bytes(), (artwork / "Lake.svg").read_bytes())
+                icons = list(artwork.glob("FinderIcons/*.svg"))
+                self.assertTrue(icons)
+                for destination in (resources, plugin / "Resources"):
+                    for asset in [artwork / "DogMenuTemplate.svg", *icons]:
+                        self.assertEqual((destination / asset.relative_to(artwork)).read_bytes(), asset.read_bytes())
                 icon = (resources / "AppIcon.icns").read_bytes()
                 self.assertEqual(icon[:4], b"icns")
                 if iteration == 2:

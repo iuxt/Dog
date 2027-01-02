@@ -98,7 +98,10 @@ private func serve(asApp: Bool) throws {
     app.setActivationPolicy(.accessory)
     #if canImport(Sparkle)
     if asApp {
-        MainActor.assumeIsolated { app.delegate = SettingsController.shared }
+        MainActor.assumeIsolated {
+            app.delegate = SettingsController.shared
+            FinderMenuHighlight.shared.start()
+        }
     }
     #endif
     _ = NSScreen.screens

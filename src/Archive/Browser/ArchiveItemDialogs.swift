@@ -89,20 +89,28 @@ struct ArchiveItemSheet: View {
                 let details = file.path + "\n→ " + model.url.lastPathComponent + "/" + entry.normalizedPath
                 confirmation(title, details: details, button: "替换", change: .replace(entry, file))
             case .rename(let entry):
-                Text("重命名").font(.headline)
-                Text(verbatim: entry.normalizedPath).foregroundStyle(.secondary).lineLimit(3).truncationMode(.middle)
-                TextField("名称", text: $name).focused($renameFocused)
-                    .onAppear { name = entry.name; renameFocused = true }
-                HStack {
+                Label("重命名", systemImage: "pencil").font(.title3.weight(.semibold))
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(verbatim: entry.normalizedPath).foregroundStyle(.secondary)
+                        .lineLimit(3).truncationMode(.middle).help(entry.normalizedPath)
+                    TextField("名称", text: $name).focused($renameFocused)
+                        .modifier(ToolFieldStyle())
+                        .onAppear { name = entry.name; renameFocused = true }
+                }
+                .padding(.vertical, 14)
+                .modifier(ToolGlassGroup())
+                HStack(spacing: 10) {
                     Spacer()
-                    Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
+                    Button("取消") { dismiss() }.keyboardShortcut(.cancelAction).modifier(ToolGlassButton())
                     Button("重命名") {
                         model.edit(.rename(entry, name))
                         dismiss()
                     }
                     .disabled(!model.canEdit || !ArchiveEditor.validName(name) || name == entry.name)
                     .keyboardShortcut(.defaultAction)
+                    .modifier(ToolGlassButton(prominent: true))
                 }
+                .controlSize(.large)
             }
         }
         .padding(22)
@@ -124,9 +132,10 @@ struct ArchiveItemSheet: View {
     @ViewBuilder private func info(_ items: [ArchiveEntry]) -> some View {
         if let summary {
             let entry = items.count == 1 ? items.first : nil
-            Text(verbatim: entry?.name ?? summary.counts).font(.headline).lineLimit(3).truncationMode(.middle)
-            if entry?.isDirectory == true { Text(summary.counts) }
-            Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 8) {
+            Label(entry?.name ?? summary.counts, systemImage: "info.circle")
+                .font(.title3.weight(.semibold)).lineLimit(3).truncationMode(.middle).help(entry?.name ?? summary.counts)
+            if entry?.isDirectory == true { Text(summary.counts).foregroundStyle(.secondary) }
+            Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 10) {
                 if let entry {
                     row("包内路径", entry.normalizedPath)
                     if let date = entry.modifiedDate { row("修改时间", date.formatted()) }
@@ -138,18 +147,21 @@ struct ArchiveItemSheet: View {
                 row("已加密", model.checkingEditability ? "…" : (summary.encrypted ? "是" : "否"))
             }
             .textSelection(.enabled)
+            .frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 14)
+            .modifier(ToolGlassGroup())
         } else {
             ProgressView().controlSize(.small)
         }
         HStack {
             Spacer()
             Button("关闭") { dismiss() }.keyboardShortcut(.defaultAction)
+                .modifier(ToolGlassButton(prominent: true)).controlSize(.large)
         }
     }
 
     private func row(_ label: String, _ value: String) -> some View {
         GridRow(alignment: .firstTextBaseline) {
-            Text(label).foregroundStyle(.secondary).gridColumnAlignment(.trailing)
+            Text(label).foregroundStyle(.secondary).fixedSize().gridColumnAlignment(.trailing)
             Text(verbatim: value).lineLimit(4).truncationMode(.middle).help(value)
         }
     }
@@ -160,19 +172,26 @@ struct ArchiveItemSheet: View {
 
     @ViewBuilder private func confirmation(_ title: String, details: String, button: String,
                                            change: ArchiveEditor.Change, ready: Bool = true) -> some View {
-        Label(title, systemImage: "exclamationmark.triangle.fill").font(.headline).lineLimit(4)
-        Text(verbatim: details).textSelection(.enabled).lineLimit(10).truncationMode(.middle).help(details)
-        Text("此操作无法撤销，已解压的副本不受影响。").foregroundStyle(.secondary)
-        Toggle("保留原始压缩包的备份", isOn: $backup)
-            .toggleStyle(.checkbox)
-        HStack {
+        Label(title, systemImage: "exclamationmark.triangle.fill")
+            .font(.title3.weight(.semibold)).lineLimit(4).truncationMode(.middle).help(title)
+        VStack(alignment: .leading, spacing: 10) {
+            Text(verbatim: details).textSelection(.enabled).lineLimit(10).truncationMode(.middle).help(details)
+            Text("此操作无法撤销，已解压的副本不受影响。").foregroundStyle(.secondary)
+            Divider()
+            Toggle("保留原始压缩包的备份", isOn: $backup).toggleStyle(.checkbox)
+        }
+        .padding(.vertical, 14)
+        .modifier(ToolGlassGroup())
+        HStack(spacing: 10) {
             Spacer()
-            Button("取消") { dismiss() }.keyboardShortcut(.defaultAction)
+            Button("取消") { dismiss() }.keyboardShortcut(.defaultAction).modifier(ToolGlassButton(prominent: true))
             Button(button, role: .destructive) {
                 model.edit(change, backup: backup)
                 dismiss()
             }
             .disabled(!model.canEdit || !ready)
+            .modifier(ToolGlassButton())
         }
+        .controlSize(.large)
     }
 }

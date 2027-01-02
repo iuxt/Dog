@@ -4,63 +4,19 @@ struct ArchiveView: View {
     @ObservedObject var model: ArchiveViewModel
     let close: () -> Void
     @State private var form = ArchiveFormState()
-    @State private var showsPassword = false
     @State private var preparation: Task<Void, Never>?
     private var outputs: [URL] { model.rows.compactMap(\.output) }
 
     var body: some View {
         VStack(spacing: 0) {
-            if !model.isRunning, let row = model.pendingRow {
-                Form {
-                    Section {
-                        summary(row.request)
-                        if let error = row.error { Text(error).foregroundStyle(.red).textSelection(.enabled) }
-                    }
-                    if row.needsConfiguration { options(row.request) }
-                    else {
-                        Section {
-                            passwordFields(confirm: row.request.operation.isEncryptedCompression, optional: false)
-                            if row.request.operation.isEncryptedCompression {
-                                if let error = form.passwordError { Text(error).foregroundStyle(.red) }
-                                Text(row.request.operation == .encryptedZip
-                                     ? "AES-256 保护文件内容，文件名仍可见。"
-                                     : "AES-256 保护文件内容和文件名。").foregroundStyle(.secondary)
-                            } else if !form.password.isEmpty && !ArchiveService.isValidPassword(form.password) {
-                                Text(ArchiveError.invalidPassword.localizedDescription).foregroundStyle(.red)
-                            }
-                        }
-                        if model.rows.count > 1 {
-                            Section("其他项目") {
-                                ForEach(model.rows) { other in
-                                    if other.id != row.id { result(other) }
-                                }
-                            }
-                        }
-                    }
-                }.formStyle(.grouped).disabled(model.preparingDeletion)
+            if !model.isRunning, let row = model.pendingRow, row.needsConfiguration {
+                ArchiveCompressionView(form: $form, urls: row.request.urls, error: row.error,
+                                       preparingDeletion: model.preparingDeletion, cancel: close) {
+                    submit(row)
+                }
             } else {
-                List(model.rows) { row in result(row) }
+                activityView
             }
-            Divider()
-            HStack {
-                if model.isRunning {
-                    ArchiveActivity(activity: model.activity)
-                } else if model.preparingDeletion {
-                    ProgressView().controlSize(.small)
-                    Text("正在核对源文件…")
-                } else if outputs.count > 1 {
-                    ShowInFinderButton(urls: outputs)
-                }
-                Spacer()
-                Button(model.isRunning || model.pendingRow != nil ? "取消" : "关闭", action: close)
-                    .keyboardShortcut(.cancelAction)
-                if !model.isRunning, let row = model.pendingRow {
-                    Button(row.request.operation.isExtraction ? "解压" : "压缩") { submit(row) }
-                        .keyboardShortcut(.defaultAction)
-                        .disabled(model.preparingDeletion || (row.needsConfiguration
-                            ? !form.canCompress : !form.canSubmitPassword(for: row.request.operation)))
-                }
-            }.padding(16)
         }
         .onAppear {
             if let operation = model.pendingRow?.request.operation, operation.isEncryptedCompression {
@@ -76,121 +32,135 @@ struct ArchiveView: View {
         .onChange(of: model.shouldCloseAutomatically) { done in if done { close() } }
     }
 
-    private func summary(_ request: ArchiveRequest) -> some View {
-        Label(request.urls.count == 1 ? request.urls[0].lastPathComponent : "\(request.urls.count) 个项目",
-              systemImage: request.operation.isExtraction ? "arrow.up.bin" : "archivebox")
-            .font(.headline).lineLimit(1).truncationMode(.middle)
-            .help(request.urls.map(\.path).joined(separator: "\n"))
+    private var activityView: some View {
+        let pending = model.isRunning ? nil : model.pendingRow
+        let rows = pending.map { prompt in model.rows.filter { $0.id != prompt.id } } ?? model.rows
+        return VStack(spacing: 0) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 11) {
+                    if let pending {
+                        ToolSourceSummary(files: pending.request.urls)
+                        passwordPrompt(pending)
+                        if !rows.isEmpty { Text("其他项目").font(.headline) }
+                    }
+                    if !rows.isEmpty {
+                        LazyVStack(alignment: .leading, spacing: 11) {
+                            ForEach(rows, content: result)
+                        }
+                    }
+                }
+                .padding(.horizontal, 17)
+                .padding(.vertical, 8)
+                .background(heightReader)
+            }
+            // Return to the password field when a batch pauses for another archive.
+            .id(pending?.id)
+            footer(pending: pending)
+                .padding([.horizontal, .bottom], 18)
+                .padding(.top, 12)
+                .background(heightReader)
+        }
+    }
+
+    // Keep the window still while individual jobs finish. Fit only prompts and persistent results.
+    @ViewBuilder private var heightReader: some View {
+        if !model.isRunning && !model.shouldCloseAutomatically { ToolFormHeightReader() }
+    }
+
+    private func passwordPrompt(_ row: ArchiveViewModel.Row) -> some View {
+        let request = row.request
+        return VStack(alignment: .leading, spacing: 7) {
+            if let error = row.error {
+                Label(error, systemImage: "lock").textSelection(.enabled)
+                    .foregroundStyle(error == ArchiveError.passwordRequired.localizedDescription ? Color.secondary : .red)
+            }
+            ArchivePasswordFields(form: $form, confirm: request.operation.isEncryptedCompression)
+                .font(.system(size: 14))
+            if request.operation.isEncryptedCompression {
+                if let error = form.passwordError { Text(error).foregroundStyle(.red) }
+                if request.operation == .encryptedZip && !request.zipUsesAES256 {
+                    Text("将使用兼容旧软件的 ZipCrypto，安全性较低。").foregroundStyle(.orange)
+                } else {
+                    let filenamesVisible = request.operation == .encryptedZip ||
+                        (request.operation == .encryptedSevenZip && !request.encryptFileNames)
+                    Text(filenamesVisible ? "AES-256 保护文件内容，文件名仍可见。" : "AES-256 保护文件内容和文件名。")
+                        .foregroundStyle(.secondary)
+                }
+            } else if !form.password.isEmpty && !ArchiveService.isValidPassword(form.password) {
+                Text(ArchiveError.invalidPassword.localizedDescription).foregroundStyle(.red)
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.vertical, 12)
+        .modifier(ToolGlassGroup())
     }
 
     private func result(_ row: ArchiveViewModel.Row) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                summary(row.request)
-                Spacer()
-                if let output = row.output { ShowInFinderButton(urls: [output]) }
-            }
-            if let error = row.error { Text(error).foregroundStyle(.red).textSelection(.enabled) }
-            if let output = row.output {
-                if row.request.requiresVerification {
-                    Label("压缩包校验通过", systemImage: "checkmark.shield").foregroundStyle(.secondary)
-                }
-                Text(output.path).foregroundStyle(.secondary).textSelection(.enabled)
-                    .lineLimit(1).truncationMode(.middle).help(output.path)
-            } else if row.error == nil {
-                Text(row.isRunning ? "正在处理…" : "等待中").foregroundStyle(.secondary)
-            }
-        }.padding(.vertical, 4)
-    }
-
-    @ViewBuilder private func options(_ request: ArchiveRequest) -> some View {
-        Section {
-            Picker("格式", selection: $form.format) {
-                ForEach(ArchiveCompressionFormat.allCases, id: \.self) { Text($0.rawValue) }
-            }
-            .pickerStyle(.segmented)
-            .onChange(of: form.format) { format in
-                if format != .sevenZip { form.windowsSelfExtracting = false }
-                if format != .zip { form.zipUsesAES256 = true }
-            }
-            if form.format == .dmg {
-                TextField("卷名", text: $form.volumeName, prompt: Text("使用默认名称"))
-                if !ArchiveService.isValidVolumeName(form.volumeName) {
-                    Text("卷名不能包含斜杠、冒号或换行，且不能超过 255 个 UTF-8 字节。").foregroundStyle(.red)
-                }
-                Picker("映像格式", selection: $form.diskImageFormat) {
-                    ForEach(ArchiveDiskImageFormat.allCases, id: \.self) { Text($0.title) }
+        let urls = row.request.urls
+        return HStack(alignment: .top, spacing: 10) {
+            Group {
+                if row.error != nil {
+                    Image(systemName: row.needsPassword ? "lock" : "exclamationmark.circle")
+                        .foregroundStyle(row.needsPassword ? Color.secondary : .red)
+                } else if row.output != nil {
+                    Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                } else {
+                    Image(systemName: row.request.operation.isExtraction ? "arrow.up.bin" : "archivebox")
+                        .foregroundStyle(.secondary)
                 }
             }
-            if form.format != .dmg || form.diskImageFormat == .zlib {
-                Picker("压缩级别", selection: $form.level) {
-                    ForEach(form.format == .dmg ? ArchiveCompressionLevel.defaultCases : ArchiveCompressionLevel.allCases,
-                            id: \.self) { Text($0.title) }
+            .font(.system(size: 18)).frame(width: 22).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 5) {
+                Text(urls.count == 1 ? urls[0].lastPathComponent : "\(urls.count) 个项目")
+                    .font(.system(size: 14, weight: .medium)).lineLimit(1).truncationMode(.middle)
+                    .help(urls.map(\.path).joined(separator: "\n"))
+                if let error = row.error {
+                    Text(error).foregroundStyle(.red).textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-            }
-            if form.format.supportsVolumes && !form.windowsSelfExtracting {
-                HStack {
-                    TextField("分卷大小", text: $form.volumeSizeText, prompt: Text("例如 100 MB，留空不分卷"))
-                    Menu("预设") {
-                        Button("不分卷") { form.volumeSizeText = "" }
-                        ForEach(ArchiveFormState.volumeSizePresets, id: \.self) { size in
-                            Button(size) { form.volumeSizeText = size }
-                        }
-                    }.fixedSize()
-                }
-                if let error = form.volumeSizeError { Text(error).foregroundStyle(.red) }
-            }
-            if form.format == .sevenZip {
-                Toggle("固实压缩", isOn: $form.solid)
-                Toggle("创建 Windows 自解压文件", isOn: $form.windowsSelfExtracting)
-            }
-            if request.urls.count > 1 { Toggle("分别压缩每个项目", isOn: $form.separately) }
-            if form.format != .dmg {
-                Toggle("排除 Mac 资源文件", isOn: $form.excludeMacResourceFiles)
-                    .help("排除 .DS_Store、__MACOSX 和 ._* 文件。TAR.GZ 还会省略资源分支和扩展属性。")
-            }
-            Toggle("压缩后校验", isOn: form.deletesSourcesAfterSuccess ? .constant(true) : $form.verifyAfterCompression)
-                .disabled(form.deletesSourcesAfterSuccess)
-        }
-        if form.format.supportsPassword || form.encrypted {
-            Section("密码保护") {
-                passwordFields(confirm: true, optional: true)
-                if !form.format.supportsPassword {
-                    Text("TAR.GZ 不支持加密，请清空密码或切换格式。").foregroundStyle(.red)
-                } else if let error = form.passwordError { Text(error).foregroundStyle(.red) }
-                if form.format == .zip && form.encrypted {
-                    Toggle("使用 AES-256 加密", isOn: $form.zipUsesAES256)
-                    if !form.zipUsesAES256 {
-                        Text("将使用兼容旧软件的 ZipCrypto，安全性较低。").foregroundStyle(.orange)
+                if let output = row.output {
+                    if row.request.requiresVerification {
+                        Label("压缩包校验通过", systemImage: "checkmark.shield").foregroundStyle(.secondary)
                     }
+                    Text(output.path).foregroundStyle(.secondary).textSelection(.enabled)
+                        .lineLimit(1).truncationMode(.middle).help(output.path)
+                } else if row.error == nil {
+                    Text(row.isRunning ? "正在处理…" : "等待中").foregroundStyle(.secondary)
                 }
-                if form.format == .sevenZip && form.encrypted { Toggle("加密文件名", isOn: $form.encryptFileNames) }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if let output = row.output {
+                ShowInFinderButton(urls: [output]).modifier(ToolGlassButton()).fixedSize()
             }
         }
-        Section {
-            Toggle("压缩并校验成功后删除源文件", isOn: $form.deletesSourcesAfterSuccess)
-            if form.deletesSourcesAfterSuccess {
-                Label("删除将跳过废纸篓，无法撤销。", systemImage: "exclamationmark.triangle")
-                    .foregroundStyle(.orange)
-            }
-        }
+        .padding(.vertical, 13)
+        .modifier(ToolGlassGroup())
     }
 
-    @ViewBuilder private func passwordFields(confirm: Bool, optional: Bool) -> some View {
-        HStack {
-            let prompt = optional ? Text("留空不加密") : nil
-            if showsPassword { TextField("密码", text: $form.password, prompt: prompt) }
-            else { SecureField("密码", text: $form.password, prompt: prompt) }
-            Button { showsPassword.toggle() } label: {
-                Image(systemName: showsPassword ? "eye.slash" : "eye")
+    private func footer(pending: ArchiveViewModel.Row?) -> some View {
+        HStack(spacing: 11) {
+            if model.isRunning {
+                ArchiveActivity(activity: model.activity)
+            } else if outputs.count > 1 {
+                ShowInFinderButton(urls: outputs)
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(showsPassword ? "隐藏密码" : "显示密码")
+            Spacer(minLength: 4)
+            Button(action: close) {
+                Text(model.isRunning || pending != nil ? "取消" : "关闭").frame(minWidth: 60, minHeight: 24)
+            }
+            .keyboardShortcut(.cancelAction)
+            if let pending {
+                Button { submit(pending) } label: {
+                    Text(pending.request.operation.isExtraction ? "解压" : "压缩").frame(minWidth: 60, minHeight: 24)
+                }
+                .keyboardShortcut(.defaultAction)
+                .modifier(ToolGlassButton(prominent: true))
+                .disabled(!form.canSubmitPassword(for: pending.request.operation))
+            }
         }
-        if confirm {
-            if showsPassword { TextField("确认密码", text: $form.confirmation) }
-            else { SecureField("确认密码", text: $form.confirmation) }
-        }
+        .modifier(ToolGlassButton())
+        .controlSize(.large)
+        .font(.system(size: 14, weight: .medium))
     }
 
     private func submit(_ row: ArchiveViewModel.Row) {
@@ -210,7 +180,7 @@ struct ArchiveView: View {
     private func commit(_ row: ArchiveViewModel.Row) {
         if row.needsConfiguration {
             model.submitCompression(for: row.id, format: form.format, level: form.level,
-                                    password: form.encrypted ? form.password : nil, volumeSize: form.volumeSize,
+                                    password: form.passwordProtection ? form.password : nil, volumeSize: form.volumeSize,
                                     solid: form.format == .sevenZip ? form.solid : nil,
                                     verifyAfterCompression: form.verifyAfterCompression,
                                     excludeMacResourceFiles: form.excludeMacResourceFiles,
@@ -222,7 +192,6 @@ struct ArchiveView: View {
         } else {
             model.submitPassword(for: row.id, password: form.password)
         }
-        showsPassword = false
         form.clearPassword()
     }
 }
@@ -231,9 +200,8 @@ private struct ArchiveActivity: View {
     @ObservedObject var activity: ArchiveViewModel.Activity
     var body: some View {
         Text(activity.isVerifying ? "正在校验…" : "正在处理…")
-        ProgressView(value: activity.state.overallFraction).progressViewStyle(.linear)
-        if let fraction = activity.state.overallFraction {
-            Text(fraction, format: .percent.precision(.fractionLength(0))).monospacedDigit()
-        }
+        ProgressView(value: activity.state.overallFraction).progressViewStyle(.linear).controlSize(.regular)
+        Text(activity.state.overallFraction?.formatted(.percent.precision(.fractionLength(0))) ?? "")
+            .monospacedDigit().frame(width: 48, alignment: .trailing)
     }
 }

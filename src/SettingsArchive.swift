@@ -176,7 +176,7 @@ struct ArchiveShortcuts: View {
         } header: {
             Text("菜单显示")
         } footer: {
-            Text("在各组内调整快捷操作的顺序。删除原件的操作需要再次确认，删除后无法撤销。")
+            Text("拖动左侧的三横线调整组内顺序。删除原件的操作需要再次确认，删除后无法撤销。")
         }
         shortcuts(for: .compress)
         shortcuts(for: .extract)
@@ -197,26 +197,24 @@ struct ArchiveShortcuts: View {
         let items = options.order.filter { $0.action == action }
         let title = action.label.title + (service.config.disabled.contains(action) ? "（右键菜单已关闭）" : "")
         return Section(title) {
-            ForEach(items) { shortcut in
-                SettingsOrderRow(items: items, item: shortcut, onMove: { reordered in
-                    let others = options.order.filter { $0.action != action }
-                    service.change { $0.archiveMenu.order = action == .compress ? reordered + others : others + reordered }
-                }) {
-                    Text(shortcut.title)
-                    if shortcut.deletesSources {
-                        Image(systemName: "trash").foregroundStyle(.red).accessibilityHidden(true)
-                    }
-                    Spacer()
-                    Toggle(shortcut.title, isOn: Binding(
-                        get: { !options.disabled.contains(shortcut) },
-                        set: { enabled in
-                            service.change {
-                                if enabled { $0.archiveMenu.disabled.remove(shortcut) }
-                                else { $0.archiveMenu.disabled.insert(shortcut) }
-                            }
-                        }
-                    )).labelsHidden().accessibilityLabel(shortcut.title)
+            SettingsOrderList(items: items, title: \.title, onMove: { reordered in
+                let others = options.order.filter { $0.action != action }
+                service.change { $0.archiveMenu.order = action == .compress ? reordered + others : others + reordered }
+            }) { shortcut in
+                Text(shortcut.title)
+                if shortcut.deletesSources {
+                    Image(systemName: "trash").foregroundStyle(.red).accessibilityHidden(true)
                 }
+                Spacer()
+                Toggle(shortcut.title, isOn: Binding(
+                    get: { !options.disabled.contains(shortcut) },
+                    set: { enabled in
+                        service.change {
+                            if enabled { $0.archiveMenu.disabled.remove(shortcut) }
+                            else { $0.archiveMenu.disabled.insert(shortcut) }
+                        }
+                    }
+                )).labelsHidden().accessibilityLabel(shortcut.title)
             }
         }.disabled(!service.configurationLoaded)
     }

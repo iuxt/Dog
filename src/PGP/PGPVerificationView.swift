@@ -15,60 +15,60 @@ extension PGPService {
 
 struct PGPVerificationView: View {
     let signature: URL
+    let close: () -> Void
     @State private var original: URL?
     @State private var results: [PGPDecryptionReport.Signature] = []
     @State private var error: String?
     @State private var task: Task<Void, Never>?
 
+    private var sameFile: Bool { original?.standardizedFileURL == signature.standardizedFileURL }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 12) {
+        PGPResultForm(files: [signature], busy: task != nil) {
+            Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 10) {
                 GridRow {
-                    Text("分离签名")
+                    Label("分离签名", systemImage: "signature").fontWeight(.medium).fixedSize()
                     path(signature)
                 }
+                Divider()
                 GridRow {
-                    Text("原文件")
-                    if let original { path(original) } else { Text("—").foregroundStyle(.secondary) }
-                    Button("选择文件…", action: chooseOriginal).disabled(task != nil)
-                }
-            }
-            Divider()
-            ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    if results.isEmpty && error == nil && task == nil {
-                        Text("请选择签名对应的原文件，然后使用签名者的公钥进行验证。")
-                            .foregroundStyle(.secondary)
-                    }
-                    if let error {
-                        Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.red)
-                    }
-                    ForEach(results.indices, id: \.self) { index in
-                        let result = results[index]
-                        let valid = result.status == "valid"
-                        VStack(alignment: .leading, spacing: 5) {
-                            Label(result.statusKey,
-                                  systemImage: valid ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                                .foregroundStyle(valid ? Color.green : result.status == "invalid" ? Color.red : Color.orange)
-                            if let identity = result.identity { Text(identity) }
-                            Text(result.fingerprint.flatMap { $0.isEmpty ? nil : $0 } ?? result.keyID)
-                                .font(.callout.monospaced())
+                    Label("原文件", systemImage: "doc").fontWeight(.medium)
+                    HStack(spacing: 12) {
+                        if let original {
+                            path(original)
+                        } else {
+                            Text("尚未选择").foregroundStyle(.secondary)
+                            Spacer()
                         }
+                        Button("选择文件…", action: chooseOriginal)
+                            .modifier(ToolGlassButton()).fixedSize().disabled(task != nil)
                     }
                 }
-                .textSelection(.enabled)
+            }
+            .font(.system(size: 14))
+            .padding(.vertical, 13)
+            .modifier(ToolGlassGroup())
+
+            if !results.isEmpty {
+                VStack(alignment: .leading, spacing: 10) {
+                    PGPSignatureResults(signatures: results)
+                }
+                .padding(.vertical, 14)
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .modifier(ToolGlassGroup())
+            } else {
+                guidance.padding(.horizontal, 8)
             }
-            HStack {
-                Spacer()
-                if task != nil { ProgressView().controlSize(.small) }
-                Button("验证签名", action: verify)
-                    .disabled(original == nil || original == signature || task != nil)
-                    .keyboardShortcut(.defaultAction)
-                    .buttonStyle(.borderedProminent)
+        } actions: {
+            Spacer()
+            Button("关闭", action: close).keyboardShortcut(.cancelAction)
+            Button(action: verify) {
+                Label("验证签名", systemImage: "checkmark.shield").frame(minWidth: 100, minHeight: 24)
             }
+            .disabled(original == nil || sameFile || task != nil)
+            .keyboardShortcut(.defaultAction)
+            .modifier(ToolGlassButton(prominent: true))
         }
-        .padding(22)
         .onAppear {
             let candidate = signature.deletingPathExtension()
             if candidate != signature, (try? candidate.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true {
@@ -76,6 +76,25 @@ struct PGPVerificationView: View {
             }
         }
         .onDisappear { task?.cancel() }
+    }
+
+    @ViewBuilder private var guidance: some View {
+        if task != nil {
+            HStack {
+                ProgressView().controlSize(.small)
+                Text("正在验证签名…")
+            }
+        } else if let error {
+            Label(error, systemImage: "exclamationmark.triangle.fill")
+                .foregroundStyle(.red).textSelection(.enabled)
+        } else if sameFile {
+            Label("请选择原文件，不能选择分离签名本身。", systemImage: "exclamationmark.triangle.fill")
+                .foregroundStyle(.red)
+        } else {
+            Label(original == nil ? "请选择这份签名对应的原文件。" : "请确认原文件与这份签名对应，再点按「验证签名」。",
+                  systemImage: "info.circle")
+                .foregroundStyle(.primary.opacity(0.78))
+        }
     }
 
     private func chooseOriginal() {
@@ -89,7 +108,7 @@ struct PGPVerificationView: View {
     }
 
     private func verify() {
-        guard task == nil, let original, original != signature else { return }
+        guard task == nil, let original, !sameFile else { return }
         results = []
         error = nil
         task = FileToolTasks.shared.start {
@@ -100,7 +119,7 @@ struct PGPVerificationView: View {
     }
 
     private func path(_ url: URL) -> some View {
-        Text(url.path).lineLimit(1).truncationMode(.middle)
+        Text(url.path).font(.body).lineLimit(1).truncationMode(.middle)
             .frame(maxWidth: .infinity, alignment: .leading)
             .help(url.path).textSelection(.enabled)
     }

@@ -59,6 +59,12 @@ case "tiling-display":
     precondition(OnscreenTileWindow.onDisplay(0, from: mixed, screens: screens).map(\.identity) == [window, behind])
     precondition(OnscreenTileWindow.onDisplay(1, from: mixed, screens: screens).map(\.identity) == [other])
 case "tiling-selection":
+    let available = NSSize(width: 1024, height: 768)
+    let nine = TilePickerView.size(count: 9, in: available)
+    precondition(nine == TilePickerView.size(count: 15, in: available))
+    precondition(nine.height - TilePickerView.size(count: 1, in: available).height == 8 * TilePickerView.rowHeight)
+    let compact = NSSize(width: 480, height: 340)
+    precondition(TilePickerView.size(count: 9, in: compact) == compact)
     let selection = TileSelection(count: 10)
     precondition(selection.indices.isEmpty)
     for index in [9, 2, 7, 1, 4] { selection.toggle(index) }

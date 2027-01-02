@@ -176,49 +176,95 @@ private struct CopyFingerprintButton: View {
     }
 }
 
+private struct KeySheet<Content: View, Actions: View>: View {
+    let title: String
+    let symbol: String
+    let width: CGFloat
+    @ViewBuilder let content: Content
+    @ViewBuilder let actions: Actions
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Label(title, systemImage: symbol)
+                .font(.system(size: 17, weight: .semibold))
+                .padding(.vertical, 17)
+            content.labeledContentStyle(ToolFormRow())
+            HStack(spacing: 11) { actions }
+                .modifier(ToolGlassButton())
+                .controlSize(.large)
+                .font(.system(size: 14, weight: .medium))
+                .padding(.vertical, 17)
+        }
+        .padding(.horizontal, 18)
+        .frame(width: width)
+    }
+}
+
 private struct KeyDetails: View {
     let key: PGPKey
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("密钥详情").font(.title2.bold())
-            Form {
-                Section {
-                    LabeledContent("指纹") { Text(key.fingerprint).font(.callout.monospaced()) }
-                    LabeledContent("密钥 ID") { Text(key.keyID).font(.callout.monospaced()) }
-                    LabeledContent("密钥类型", value: key.hasSecret ? "公钥和私钥" : "仅公钥")
-                    LabeledContent("状态") {
-                        Text(key.statusKey)
-                        if key.canEncrypt { Text("可加密") }
-                        if key.canSign { Text("可签名") }
+        KeySheet(title: "密钥详情", symbol: key.hasSecret ? "key.fill" : "key", width: 600) {
+            ScrollView {
+                VStack(spacing: 11) {
+                    VStack(spacing: 11) {
+                        LabeledContent("指纹") { identifier(key.fingerprint) }
+                        LabeledContent("密钥 ID") { identifier(key.keyID) }
+                        Divider()
+                        LabeledContent("密钥类型", value: key.hasSecret ? "公钥和私钥" : "仅公钥")
+                        LabeledContent("状态") {
+                            Text(key.statusKey)
+                                .foregroundStyle(key.validity == "valid" ? Color.primary : .red)
+                            if key.canEncrypt { Text("可加密") }
+                            if key.canSign { Text("可签名") }
+                        }
+                        LabeledContent("创建日期", value: key.created?.formatted(date: .numeric, time: .omitted) ?? "—")
+                        LabeledContent("到期日", value: key.expires?.formatted(date: .numeric, time: .omitted) ?? "永不过期")
                     }
-                    LabeledContent("创建日期", value: key.created?.formatted(date: .numeric, time: .omitted) ?? "—")
-                    LabeledContent("到期日", value: key.expires?.formatted(date: .numeric, time: .omitted) ?? "永不过期")
-                }
-                if !key.identities.isEmpty {
-                    Section("用户 ID") {
-                        ForEach(key.identities.indices, id: \.self) { index in
-                            let identity = key.identities[index]
-                            HStack {
-                                Text(identity.value)
-                                if !identity.usable { Text("不可用").foregroundStyle(.secondary) }
+                    .padding(.vertical, 15)
+                    .modifier(ToolGlassGroup())
+
+                    if !key.identities.isEmpty || !key.subkeyIDs.isEmpty {
+                        VStack(alignment: .leading, spacing: 10) {
+                            if !key.identities.isEmpty {
+                                Label("用户 ID", systemImage: "person").font(.headline)
+                                ForEach(key.identities.indices, id: \.self) { index in
+                                    let identity = key.identities[index]
+                                    HStack(alignment: .firstTextBaseline) {
+                                        Text(identity.value).fixedSize(horizontal: false, vertical: true)
+                                        if !identity.usable { Text("不可用").foregroundStyle(.secondary).fixedSize() }
+                                    }
+                                }
+                            }
+                            if !key.subkeyIDs.isEmpty {
+                                if !key.identities.isEmpty { Divider() }
+                                LabeledContent("子密钥 ID") { identifier(key.subkeyIDs.joined(separator: "\n")) }
                             }
                         }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.vertical, 15)
+                        .modifier(ToolGlassGroup())
                     }
                 }
-                if !key.subkeyIDs.isEmpty {
-                    LabeledContent("子密钥 ID") {
-                        Text(key.subkeyIDs.joined(separator: "\n")).font(.callout.monospaced())
-                    }
-                }
-            }.formStyle(.grouped).textSelection(.enabled)
-            HStack {
-                CopyFingerprintButton(key: key)
-                Spacer()
-                Button("完成") { dismiss() }.keyboardShortcut(.defaultAction)
+                .textSelection(.enabled)
+                .padding(.horizontal, 18)
+                .padding(.vertical, 6)
             }
-        }.padding(22).frame(width: 600, height: 450)
+            .padding(.horizontal, -18)
+            .frame(height: 380)
+        } actions: {
+            CopyFingerprintButton(key: key)
+            Spacer()
+            Button("完成") { dismiss() }
+                .keyboardShortcut(.defaultAction)
+                .modifier(ToolGlassButton(prominent: true))
+        }
+    }
+
+    private func identifier(_ value: String) -> some View {
+        Text(value).font(.callout.monospaced()).foregroundStyle(.primary)
+            .multilineTextAlignment(.trailing).fixedSize(horizontal: false, vertical: true)
     }
 }
 
@@ -238,46 +284,84 @@ private struct GenerateKeySheet: View {
     private var matches: Bool { passphrase.utf8.elementsEqual(confirmation.utf8) }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Text("生成 OpenPGP 密钥对").font(.title2.bold())
-            Form {
-                TextField("姓名", text: $name)
-                TextField("邮箱", text: $email)
-                Picker("有效期", selection: $expires) {
-                    ForEach(PGPKeyExpiration.allCases, id: \.self) { Text($0.titleKey) }
-                }
-                SecureField("私钥口令", text: $passphrase)
-                SecureField("确认口令", text: $confirmation)
-            }.disabled(busy)
-            if !confirmation.isEmpty && !matches {
-                Text("两次输入的口令不一致。").foregroundStyle(.red)
-            } else if let problem { Text(problem).foregroundStyle(.red) }
-            else { Text("口令用于保护新私钥，忘记后无法找回。").foregroundStyle(.secondary) }
-            HStack {
-                Spacer()
-                if busy { ProgressView().controlSize(.small) }
-                Button("取消") { dismiss() }.keyboardShortcut(.cancelAction).disabled(busy)
-                Button("生成") {
-                    let identity = self.identity
-                    let password = passphrase
-                    let expiration = expires
-                    passphrase = ""
-                    confirmation = ""
-                    problem = nil
-                    busy = true
-                    FileToolTasks.shared.start {
-                        defer { busy = false }
-                        do {
-                            let fingerprint = try await PGPService.generateKey(
-                                identity: identity, passphrase: password, expires: expiration, home: home)
-                            generated(fingerprint)
-                            dismiss()
-                        } catch { problem = error.localizedDescription }
+        KeySheet(title: "生成 OpenPGP 密钥对", symbol: "key.fill", width: 492) {
+            VStack(alignment: .leading, spacing: 11) {
+                VStack(spacing: 10) {
+                    LabeledContent("姓名") {
+                        TextField("", text: $name).accessibilityLabel("姓名").modifier(ToolFieldStyle())
+                    }
+                    LabeledContent("邮箱") {
+                        TextField("", text: $email).accessibilityLabel("邮箱").modifier(ToolFieldStyle())
+                    }
+                    Divider()
+                    LabeledContent("有效期") {
+                        Picker("有效期", selection: $expires) {
+                            ForEach(PGPKeyExpiration.allCases, id: \.self) { Text($0.titleKey) }
+                        }.labelsHidden().fixedSize()
                     }
                 }
-                .keyboardShortcut(.defaultAction)
-                .disabled(busy || identity.userID == nil || !PGPKeyIdentity.supportsPassphrase(passphrase) || !matches)
+                .padding(.vertical, 14)
+                .modifier(ToolGlassGroup())
+
+                VStack(spacing: 10) {
+                    LabeledContent("私钥口令") {
+                        SecureField("", text: $passphrase).accessibilityLabel("私钥口令").modifier(ToolFieldStyle())
+                    }
+                    LabeledContent("确认口令") {
+                        SecureField("", text: $confirmation).accessibilityLabel("确认口令").modifier(ToolFieldStyle())
+                    }
+                }
+                .padding(.vertical, 14)
+                .modifier(ToolGlassGroup())
+
+                guidance
+                    .font(.callout)
+                    .padding(.horizontal, 8)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-        }.padding(22).frame(width: 430).interactiveDismissDisabled(busy)
+            .labeledContentStyle(ToolFormRow(labelWidth: 60))
+            .disabled(busy)
+        } actions: {
+            Spacer()
+            if busy { ProgressView().controlSize(.small).accessibilityLabel("正在生成密钥对") }
+            Button("取消") { dismiss() }.keyboardShortcut(.cancelAction).disabled(busy)
+            Button("生成") {
+                let identity = self.identity
+                let password = passphrase
+                let expiration = expires
+                passphrase = ""
+                confirmation = ""
+                problem = nil
+                busy = true
+                FileToolTasks.shared.start {
+                    defer { busy = false }
+                    do {
+                        let fingerprint = try await PGPService.generateKey(
+                            identity: identity, passphrase: password, expires: expiration, home: home)
+                        generated(fingerprint)
+                        dismiss()
+                    } catch { problem = error.localizedDescription }
+                }
+            }
+            .keyboardShortcut(.defaultAction)
+            .disabled(busy || identity.userID == nil || !PGPKeyIdentity.supportsPassphrase(passphrase) || !matches)
+            .modifier(ToolGlassButton(prominent: true))
+        }
+        .interactiveDismissDisabled(busy)
+    }
+
+    @ViewBuilder private var guidance: some View {
+        if !confirmation.isEmpty && !matches {
+            Text("两次输入的口令不一致。").foregroundStyle(.red)
+        } else if let problem {
+            Text(problem).foregroundStyle(.red).textSelection(.enabled)
+        } else if !passphrase.isEmpty && !PGPKeyIdentity.supportsPassphrase(passphrase) {
+            Text("请输入非空的单行口令，UTF-8 编码最多 511 字节。").foregroundStyle(.red)
+        } else if !name.isEmpty && !email.isEmpty && identity.userID == nil {
+            Text("请检查姓名和邮箱格式。").foregroundStyle(.red)
+        } else {
+            Label("口令用于保护新私钥，忘记后无法找回。", systemImage: "info.circle")
+                .foregroundStyle(.secondary)
+        }
     }
 }
