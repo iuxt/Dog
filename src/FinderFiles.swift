@@ -104,7 +104,9 @@ enum FinderFiles {
         }
         func compute<H: HashFunction>(_ type: H.Type) throws -> String {
             var hasher = H()
-            while let block = try handle.read(upToCount: 1024 * 1024), !block.isEmpty {
+            // Release FileHandle's temporary objects on every chunk, even within a multi-file task.
+            while let block = try autoreleasepool(invoking: { try handle.read(upToCount: 1024 * 1024) }),
+                  !block.isEmpty {
                 try Task.checkCancellation()
                 hasher.update(data: block)
             }
